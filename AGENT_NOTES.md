@@ -695,3 +695,39 @@ When resuming work:
 - Positive groups survive negatives/uncertainty; without positives any uncertainty wins, otherwise all completed negatives yield no-match. Ancestor removal preserved. Group records/assessment completeness persist, including completed groups on terminal failure. Artifact schema is now 2; classifier schema/prompt versions incremented.
 - Validation establishes structural membership only, not semantic correctness. No live model validation or benchmark quality measurement authorized/performed.
 - Verification: all 122 offline tests passed; compileall, uv lock --check, uv pip check and git diff --check passed. Catalogue updates remain manual; no live services called for validation.
+
+## 2026-11-11 — Local input limits
+- User requested local classification input limit 50,000 tokens per group and summarization input limit 100,000 tokens per reference. Updated ignored config.toml (adding optional summarization table) and validated offline with load_runtime_config. No external calls or template changes.
+
+## 2026-12-03 — Native Anthropic compatibility
+- Confirmed chat construction forced OpenAI despite local configuration targeting native Anthropic. Added optional chat.provider auto/openai/anthropic; auto selects native client only for api.anthropic.com and preserves gateways' prior behavior. Both stages retain timeout, pacing, budget, structured validation/repair and disabled SDK retries. Anthropic transport failures use repository retry handling.
+- Added direct langchain-anthropic/anthropic dependencies with locked resolution. Verified native tool-based structured classification through httpx.MockTransport, provider routing and retry classification; all 127 offline tests pass. No live model/embedding calls.
+- Embedding settings left unchanged: the filter APIConnectionError is a separate unresolved transport issue, not corrected by chat support. Anthropic offers no native embeddings. User asked to avoid unnecessary changes; existing fixture edits preserved.
+- Follow-up: real build exposed ChatAnthropic's scalar-only timeout validation, missed by the mocked constructor test. Inject a native Anthropic SDK client with its own HTTP client and full httpx phase timeouts; keep SDK retries disabled. Added real offline build regression checking both chat stages and all four timeout phases. All 128 tests, compileall and whitespace checks pass. No endpoint calls.
+- Follow-up 404 diagnosis: local native Anthropic base URL included /v1. MockTransport reproduced SDK request path /v1/v1/messages. Corrected only the ignored local chat base URL to the API root; model IDs and runtime code unchanged. Current official model documentation lists the configured model. Config validation passed; no live calls. Account-level model access remains unverified.
+
+### 2026-12-03 — Authorized live Anthropic diagnosis and fix
+- User authorized live reproduction after repeated classifier HTTP 400. Ran only CVE-2021-27103 using current local settings, with a temporary diagnostic wrapper exposing only the sanitized provider rejection. Confirmed error: `temperature` is deprecated for this model. Preceding embedding stages worked; no speculative model or endpoint changes needed.
+- Made each chat temperature optional (None when omitted) and conditionally exclude its keyword from model construction. Explicit existing values still validate and are forwarded unchanged. Removed only these two keys from ignored local config.toml. Verbose reporting describes omission as provider default. Added config omission/type checks and native HTTP transport regression for both built chat stages; existing explicit sampling tests preserved.
+- Live reproduction artifact RUN_0_20261203T132424238168Z_e4838d6e.json records the failure. Post-fix RUN_0_20261203T132531903887Z_8f9fc1a7.json completed in 4.11s, success, SSRF, no warnings. Existing logs were left untouched. Live summarization was skipped because filtering retained no usable snippets; the summarizer's request path is covered offline, not claimed live-validated here. Only this CVE was live-tested, not the full benchmark.
+- All 131 offline tests passed. Compileall, uv lock --check, uv pip check and git diff --check passed. Live success verifies execution on this case, not semantic correctness across the taxonomy.
+
+## 2026-12-04 — Gemini rotation and deferred recovery
+- Both chat stages use Gemini 3.1 Flash-Lite in the ignored local config. No Gemini credential was available during implementation; populate the local chat.api_keys list before a live run. Embeddings unchanged.
+- Shared synchronous chat-key selection on quota or explicit credential rejection. Single-key configs remain supported. Secret lists are excluded from fingerprints and included in console redaction.
+- Schema 3 checkpoints pending CVEs and retries once from the failed stage within the same process, after the first pass. Only queue time pauses the CVE timer. Attempts remain in per-CVE/run accounting, and final predictions alone enter scores.
+- Verified 136 offline tests, compileall, lockfile consistency, installed dependency compatibility and git diff --check. No live pipeline calls.
+
+## 2026-12-05 — Hybrid benchmark selection
+- Removed the retired 92-label fixture and its dedicated tests and documentation at user request. The template and local configuration select hybrid. Existing logs and hybrid annotations were preserved.
+
+## 2026-12-05 — Per-CVE Gemini chat budget
+- Added optional `[budgets].max_chat_tokens_per_cve` and the process-only CLI override. The ignored local TOML sets 40,000, and the tracked template leaves it commented. Combined token ceilings were removed. Request and time limits and embedding audit remain.
+- The summarizer preflights classification from NVD/CWE and reserves prompt, schema and maximum output for every label group. It budgets prospective summary text, then uses the retained summaries' actual text to recalculate. The classifier recalculates at handoff and protects remaining groups during retries and repairs. Budget omissions degrade and still score; a local budget error is terminal.
+- Schema 4 distinguishes operational chat usage from all audited attempts. In pending recovery only the triggering failed chat attempt is excluded once. Previously completed calls still count, including calls rerun during recovery.
+- Verified both CLI modes, the two preserved VS Code profiles, and the compound's three simultaneous, named terminals in VS Code with simulated services. Each process evaluated the same 50 hybrid CVEs in fixture order and produced a distinct artifact at 50k, 100k or 200k. No live pipeline calls. The local TOML still needs a Gemini chat credential before a live run.
+- All 142 offline tests passed. Compileall, `uv lock --offline --check`, `uv pip check --offline`, and `git diff --check` passed.
+
+## 2026-12-05 — Gemini keys per VS Code run
+- The 50k, 100k and 200k profiles each have a separate masked Gemini key prompt. Comma-separated `API_KEYS` replaces chat credentials only for the process. The embedding key still comes from the shared local TOML. Both overrides leave the TOML untouched.
+- Verified distinct input IDs, profile references and README launcher generation, plus 143 offline tests and compile/diff checks. The extra UI smoke test in the temporary workspace was restricted by VS Code workspace trust. No live pipeline calls.
