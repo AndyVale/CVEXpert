@@ -49,7 +49,8 @@
     {
       "cve_id": "CVE-2021-30632",
       "labels": [
-        "OutOfBoundsWrite"
+        "OutOfBoundsWrite",
+        "TypeConfusion"
       ],
       "rationale": "Google identifies an out-of-bounds write in V8 reached through crafted HTML. The evidence does not narrow the write to a sequential buffer overflow or exact off-by-one error.",
       "sources": [
@@ -126,7 +127,7 @@
     {
       "cve_id": "CVE-2021-44228",
       "labels": [
-        "InterpreterInjection",
+        "ExpressionLanguageInjection",
         "SSRF"
       ],
       "rationale": "Attacker-controlled log text is interpreted as a JNDI lookup directive, while the resulting LDAP or other JNDI lookup makes the vulnerable server contact an attacker-selected endpoint. Those are distinct parser-injection and server-request mechanisms; remote code execution is not used as a label.",
@@ -171,7 +172,8 @@
     {
       "cve_id": "CVE-2017-8291",
       "labels": [
-        "CommandInjection"
+        "CommandInjection",
+        "TypeConfusion"
       ],
       "rationale": "A crafted Ghostscript document supplies a %pipe% OutputFile value that invokes an attacker-chosen operating-system command. The reported PostScript type confusion bypasses sandbox checks but does not establish native memory-layout type confusion under this taxonomy's definition.",
       "sources": [
@@ -403,7 +405,7 @@
     {
       "cve_id": "CVE-2022-3236",
       "labels": [
-        "DynamicCodeEvaluation"
+        "CodeInjection"
       ],
       "rationale": "Sophos identifies code injection in the User Portal and Webadmin leading to execution, which supports attacker-controlled dynamic code evaluation. Public vendor evidence does not disclose enough to choose source-code, expression-language, or template evaluation.",
       "sources": [
@@ -552,8 +554,8 @@
     {
       "cve_id": "CVE-2019-19781",
       "labels": [
-        "PathTraversal",
-        "ServerTemplateInjection"
+        "ServerTemplateInjection",
+        "PathTraversal"
       ],
       "rationale": "Citrix ADC traversal reaches exposed Perl handlers and writes a crafted XML file into the templates directory; a subsequent request makes the server-side template engine evaluate directives in that file. The directory escape and template evaluation are distinct exploit stages.",
       "sources": [
