@@ -36,9 +36,9 @@ class ResponseError(requests.HTTPError):
 
 class RetryTests(unittest.TestCase):
     def _context(self, clock):
-        run = RunBudget.create(BudgetCaps(20, 20_000, 100), clock=clock)
+        run = RunBudget.create(BudgetCaps(20, 100), clock=clock)
         return ExecutionContext.create(
-            "CVE-2024-0001", BudgetCaps(10, 10_000, 50), run, clock=clock
+            "CVE-2024-0001", BudgetCaps(10, 50), run, clock=clock
         )
 
     def test_transient_failure_retries_and_records_attempts(self):
@@ -101,9 +101,9 @@ class RetryTests(unittest.TestCase):
 
     def test_retry_delay_is_cancelled_when_deadline_is_too_close(self):
         clock = FakeClock()
-        run = RunBudget.create(BudgetCaps(20, 20_000, 100), clock=clock)
+        run = RunBudget.create(BudgetCaps(20, 100), clock=clock)
         context = ExecutionContext.create(
-            "CVE-2024-0001", BudgetCaps(10, 10_000, 1.5), run, clock=clock
+            "CVE-2024-0001", BudgetCaps(10, 1.5), run, clock=clock
         )
         calls = 0
 
@@ -167,9 +167,9 @@ class RetryTests(unittest.TestCase):
 class BudgetTests(unittest.TestCase):
     def test_request_and_token_caps_are_enforced(self):
         clock = FakeClock()
-        run = RunBudget.create(BudgetCaps(3, 100, 100), clock=clock)
+        run = RunBudget.create(BudgetCaps(3, 100), clock=clock)
         context = ExecutionContext.create(
-            "CVE-2024-0001", BudgetCaps(1, 20, 50), run, clock=clock
+            "CVE-2024-0001", BudgetCaps(1, 50), run, clock=clock
         )
         context.authorize_request(10)
         with self.assertRaises(BudgetExceeded) as raised:
@@ -178,9 +178,9 @@ class BudgetTests(unittest.TestCase):
 
     def test_deadline_prevents_request(self):
         clock = FakeClock()
-        run = RunBudget.create(BudgetCaps(3, 100, 100), clock=clock)
+        run = RunBudget.create(BudgetCaps(3, 100), clock=clock)
         context = ExecutionContext.create(
-            "CVE-2024-0001", BudgetCaps(3, 100, 2), run, clock=clock
+            "CVE-2024-0001", BudgetCaps(3, 2), run, clock=clock
         )
         clock.value = 2.1
         with self.assertRaises(BudgetExceeded) as raised:

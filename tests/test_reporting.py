@@ -58,6 +58,7 @@ class FakeTerminal(io.StringIO):
 
 def make_runtime_config():
     return SimpleNamespace(
+        budgets=SimpleNamespace(max_chat_tokens_per_cve=40_000),
         chat=SimpleNamespace(
             base_url="https://chat-user:chat-password@chat.example.test/v1?token=hidden",
             api_key="chat-secret",

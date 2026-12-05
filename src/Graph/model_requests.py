@@ -59,25 +59,36 @@ def _raw_message(value: Any) -> Any:
     return None
 
 
-def _usage(value: Any) -> tuple[int, int] | None:
+def _reported_usage(
+    usage: Mapping[str, Any], input_key: str, output_key: str
+) -> tuple[int, int, int] | None:
+    input_tokens, output_tokens, total_tokens = (
+        usage.get(input_key), usage.get(output_key), usage.get("total_tokens")
+    )
+    has_input = type(input_tokens) is int and input_tokens >= 0
+    has_output = type(output_tokens) is int and output_tokens >= 0
+    if type(total_tokens) is int and total_tokens >= 0:
+        return input_tokens if has_input else 0, output_tokens if has_output else 0, total_tokens
+    if has_input and has_output:
+        return input_tokens, output_tokens, input_tokens + output_tokens
+    return None
+
+
+def _usage(value: Any) -> tuple[int, int, int] | None:
     raw = _raw_message(value)
     if raw is None:
         raw = value
     usage = getattr(raw, "usage_metadata", None)
     if isinstance(usage, Mapping):
-        input_tokens = usage.get("input_tokens")
-        output_tokens = usage.get("output_tokens")
-        if isinstance(input_tokens, int) and isinstance(output_tokens, int):
-            return input_tokens, output_tokens
+        counts = _reported_usage(usage, "input_tokens", "output_tokens")
+        if counts is not None:
+            return counts
 
     response_metadata = getattr(raw, "response_metadata", None)
     if isinstance(response_metadata, Mapping):
         token_usage = response_metadata.get("token_usage")
         if isinstance(token_usage, Mapping):
-            input_tokens = token_usage.get("prompt_tokens")
-            output_tokens = token_usage.get("completion_tokens")
-            if isinstance(input_tokens, int) and isinstance(output_tokens, int):
-                return input_tokens, output_tokens
+            return _reported_usage(token_usage, "prompt_tokens", "completion_tokens")
     return None
 
 
@@ -135,6 +146,7 @@ def invoke_structured(
     max_input_tokens: int,
     max_output_tokens: int,
     repair_attempts: int,
+    chat_reserve: int = 0,
 ) -> T:
     """Invoke a structured model and make one bounded corrective request if needed."""
 
@@ -167,6 +179,7 @@ def invoke_structured(
                 estimated_input_tokens=input_tokens,
                 estimated_output_tokens=max_output_tokens,
                 usage=_usage,
+                chat_reserve=chat_reserve,
             )
 
         parsed, raw, parsing_error = _parsed_response(response)

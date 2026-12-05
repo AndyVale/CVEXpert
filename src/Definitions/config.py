@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 import math
+import os
 from pathlib import Path
 import tomllib
 from urllib.parse import urlparse
@@ -16,15 +17,24 @@ CONFIG_EXAMPLE_PATH = REPOSITORY_ROOT / "config.example.toml"
 
 @dataclass(frozen=True)
 class ChatSettings:
-    """Shared OpenAI-compatible chat endpoint and stage-specific models."""
+    """Native Anthropic or OpenAI-compatible chat and stage-specific settings."""
 
     base_url: str
     api_key: str = field(repr=False)
     classifier_model: str
-    classifier_temperature: float
+    classifier_temperature: float | None
     summarizer_model: str
-    summarizer_temperature: float
+    summarizer_temperature: float | None
     request_delay_seconds: float
+    api_keys: tuple[str, ...] = field(default=(), repr=False)
+    provider: str = "auto"
+
+    @property
+    def resolved_provider(self) -> str:
+        if self.provider != "auto":
+            return self.provider
+        return "anthropic" if urlparse(self.base_url).hostname == "api.anthropic.com" else "openai"
+
     connect_timeout_seconds: float = 10.0
     read_timeout_seconds: float = 60.0
     write_timeout_seconds: float = 60.0
@@ -146,10 +156,9 @@ class BudgetSettings:
     """Request, token, and cooperative wall-clock limits."""
 
     max_requests_per_cve: int = 100
-    max_tokens_per_cve: int = 250_000
+    max_chat_tokens_per_cve: int | None = None
     max_cve_seconds: float = 600.0
     max_requests_per_run: int = 5_000
-    max_tokens_per_run: int = 10_000_000
     max_run_seconds: float = 21_600.0
 
 
@@ -269,6 +278,13 @@ def _positive_integer(value: int, setting_name: str) -> int:
     return value
 
 
+def validate_chat_token_limit(value: object) -> int:
+    setting = "[budgets].max_chat_tokens_per_cve"
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _configuration_error(f"{setting} must be an integer")
+    return _positive_integer(value, setting)
+
+
 def _non_negative_integer(value: int, setting_name: str) -> int:
     if value < 0:
         raise _configuration_error(f"{setting_name} must be non-negative")
@@ -305,7 +321,9 @@ def _validate_url(value: str, setting_name: str) -> str:
     return value
 
 
-def _parse_runtime_config(data: Mapping[str, object]) -> RuntimeConfig:
+def _parse_runtime_config(
+    data: Mapping[str, object], *, gemini_api_keys: str | None = None
+) -> RuntimeConfig:
     expected_tables = {
         "chat",
         "embedding",
@@ -332,6 +350,8 @@ def _parse_runtime_config(data: Mapping[str, object]) -> RuntimeConfig:
         {
             "base_url",
             "api_key",
+            "api_keys",
+            "provider",
             "classifier_model",
             "classifier_temperature",
             "summarizer_model",
@@ -441,25 +461,26 @@ def _parse_runtime_config(data: Mapping[str, object]) -> RuntimeConfig:
         "budgets",
         {
             "max_requests_per_cve",
-            "max_tokens_per_cve",
+            "max_chat_tokens_per_cve",
             "max_cve_seconds",
             "max_requests_per_run",
-            "max_tokens_per_run",
             "max_run_seconds",
         },
     )
 
-    classifier_temperature = _require_number(
-        chat_data,
-        "chat",
-        "classifier_temperature",
+    # Omitted sampling parameters use provider defaults. Some Claude models reject
+    # temperature entirely, including the formerly conventional value of zero.
+    classifier_temperature = (
+        _require_number(chat_data, "chat", "classifier_temperature")
+        if "classifier_temperature" in chat_data else None
     )
-    summarizer_temperature = _require_number(
-        chat_data,
-        "chat",
-        "summarizer_temperature",
+    summarizer_temperature = (
+        _require_number(chat_data, "chat", "summarizer_temperature")
+        if "summarizer_temperature" in chat_data else None
     )
-    if classifier_temperature < 0 or summarizer_temperature < 0:
+    if any(value is not None and value < 0 for value in (
+        classifier_temperature, summarizer_temperature
+    )):
         raise _configuration_error("chat temperatures must be greater than or equal to zero")
 
     chat_request_delay = _require_number(
@@ -699,17 +720,15 @@ def _parse_runtime_config(data: Mapping[str, object]) -> RuntimeConfig:
         max_requests_per_cve=positive_optional_integer(
             budgets_data, "budgets", "max_requests_per_cve", 100
         ),
-        max_tokens_per_cve=positive_optional_integer(
-            budgets_data, "budgets", "max_tokens_per_cve", 250_000
+        max_chat_tokens_per_cve=(
+            validate_chat_token_limit(budgets_data["max_chat_tokens_per_cve"])
+            if "max_chat_tokens_per_cve" in budgets_data else None
         ),
         max_cve_seconds=positive_optional_number(
             budgets_data, "budgets", "max_cve_seconds", 600.0
         ),
         max_requests_per_run=positive_optional_integer(
             budgets_data, "budgets", "max_requests_per_run", 5_000
-        ),
-        max_tokens_per_run=positive_optional_integer(
-            budgets_data, "budgets", "max_tokens_per_run", 10_000_000
         ),
         max_run_seconds=positive_optional_number(
             budgets_data, "budgets", "max_run_seconds", 21_600.0
@@ -719,18 +738,44 @@ def _parse_runtime_config(data: Mapping[str, object]) -> RuntimeConfig:
         raise _configuration_error(
             "[budgets].max_requests_per_run must be at least max_requests_per_cve"
         )
-    if budget_settings.max_tokens_per_run < budget_settings.max_tokens_per_cve:
-        raise _configuration_error(
-            "[budgets].max_tokens_per_run must be at least max_tokens_per_cve"
+    chat_provider = chat_data.get("provider", "auto")
+    if chat_provider not in ("auto", "openai", "anthropic"):
+        raise _configuration_error("[chat].provider must be auto, openai or anthropic")
+
+    extra_keys = ()
+    if gemini_api_keys is not None or "api_keys" in chat_data:
+        setting = "[chat].api_keys"
+        if gemini_api_keys is not None:
+            setting = "API_KEYS"
+            keys = gemini_api_keys.split(",")
+        else:
+            keys = chat_data["api_keys"]
+            if "api_key" in chat_data or not isinstance(keys, list) or not keys:
+                raise _configuration_error("[chat] requires either api_key or a non-empty api_keys list")
+        if any(not isinstance(key, str) or not key.strip() for key in keys):
+            raise _configuration_error(f"{setting} must contain non-empty keys")
+        native_anthropic = chat_provider == "anthropic" or (
+            chat_provider == "auto" and
+            urlparse(_require_string(chat_data, "chat", "base_url")).hostname == "api.anthropic.com"
         )
+        models = (_require_string(chat_data, "chat", setting)
+                  for setting in ("classifier_model", "summarizer_model"))
+        if native_anthropic or not all(model.startswith("gemini-") for model in models):
+            raise _configuration_error(f"{setting} requires Gemini chat models on an OpenAI-compatible endpoint")
+        unique_keys = tuple(dict.fromkeys(key.strip() for key in keys))
+        primary_key, extra_keys = unique_keys[0], unique_keys[1:]
+    else:
+        primary_key = _require_string(chat_data, "chat", "api_key")
 
     return RuntimeConfig(
         chat=ChatSettings(
+            provider=chat_provider,
             base_url=_validate_url(
                 _require_string(chat_data, "chat", "base_url"),
                 "[chat].base_url",
             ),
-            api_key=_require_string(chat_data, "chat", "api_key"),
+            api_key=primary_key,
+            api_keys=extra_keys,
             classifier_model=_require_string(
                 chat_data,
                 "chat",
@@ -822,7 +867,7 @@ def load_runtime_config(
             f"Invalid TOML in configuration file {path}: {error}"
         ) from error
 
-    return _parse_runtime_config(data)
+    return _parse_runtime_config(data, gemini_api_keys=os.environ.get("API_KEYS"))
 
 
 def validate_runtime_config(

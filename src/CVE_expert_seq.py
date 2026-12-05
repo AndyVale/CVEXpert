@@ -3,7 +3,8 @@ Linear workflow to classify CVEs against list of labels.
 """
 
 import argparse
-from dataclasses import asdict
+from itertools import chain
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 from importlib import metadata as importlib_metadata
 import os
@@ -15,6 +16,7 @@ import time
 import tomllib
 import requests
 import httpx
+import anthropic
 from datetime import datetime, timezone
 from collections.abc import Sequence
 from functools import partial
@@ -30,6 +32,7 @@ from Definitions.config import (
     CONFIG_PATH,
     REPOSITORY_ROOT,
     RuntimeConfig,
+    validate_chat_token_limit,
     validate_runtime_config,
 )
 from Definitions.fixtures import (
@@ -62,6 +65,7 @@ from Graph.errors import PipelineStageError
 from Graph.audit import (
     BudgetCaps,
     BudgetExceeded,
+    ChatBudgetExceeded,
     ExecutionContext,
     RunBudget,
     aggregate_request_records,
@@ -69,7 +73,7 @@ from Graph.audit import (
 )
 from Graph.model_requests import RepositoryRetryEmbeddings
 from Graph.request_pacing import MinimumIntervalPacer
-from Graph.resilience import RetryPolicy
+from Graph.resilience import GeminiKeys, RetryPolicy, classify_error, credential_failure
 from Graph.reporting import (
     configure_console,
     get_logger,
@@ -77,7 +81,7 @@ from Graph.reporting import (
     render_runtime_config,
     report_error,
 )
-from Graph.stage_timing import StageTimingCallback
+
 
 
 LOGGER = get_logger("runner")
@@ -144,6 +148,7 @@ def _attach_request_audit(entry: dict, context: ExecutionContext) -> None:
     entry["request_audit"] = list(context.records)
     entry["request_audit_summary"] = context.aggregate()
     entry["budget_usage"] = context.budget_snapshot()["cve"]
+    entry["chat_budget"] = context.chat_budget.snapshot()
 
 def _write_log(output_file: Path, log: dict) -> None:
     """Write a same-directory checkpoint and atomically replace the run artifact."""
@@ -180,7 +185,7 @@ def _safe_configuration_fingerprint(runtime_config: RuntimeConfig) -> str:
             return {
                 key: strip_secrets(item)
                 for key, item in value.items()
-                if key != "api_key"
+                if key not in {"api_key", "api_keys"}
             }
         if isinstance(value, list):
             return [strip_secrets(item) for item in value]
@@ -251,6 +256,32 @@ def _new_artifact_identity(prefix: str, output_directory: Path) -> tuple[str, st
             return str(run_uuid), _utc_timestamp(), output_file
 
 
+@dataclass
+class CaseProgress:
+    state: dict
+    context: ExecutionContext
+    next_stage: int = 0
+    timings: list[dict] = field(default_factory=list)
+
+    def invoke(self, pipeline, names: list[str]) -> dict:
+        if not isinstance(pipeline, lcr.RunnableSequence):
+            return pipeline.invoke(self.state)
+        while self.next_stage < len(pipeline.steps):
+            index = self.next_stage
+            started = time.monotonic()
+            status = "error"
+            try:
+                self.state = pipeline.steps[index].invoke(self.state)
+                status = "success"
+            finally:
+                self.timings.append({
+                    "stage": names[index] if index < len(names) else pipeline.steps[index].get_name(), "status": status,
+                    "seconds": round(time.monotonic() - started, 3),
+                })
+            self.next_stage += 1
+        return self.state
+
+
 def _run_cases(
     pipeline_instance,
     pipeline_names: list[str],
@@ -273,6 +304,7 @@ def _run_cases(
     LOGGER.info("%s Starting. Log: %s", run_label, output_file)
     run_started_monotonic = time.monotonic()
 
+    budgets = runtime_config.budgets
     metadata = {
         "run_id": run_id,
         "mode": mode,
@@ -295,28 +327,27 @@ def _run_cases(
         "source_code": _git_metadata(),
         "direct_dependency_versions": _direct_dependency_versions(),
         "configuration_fingerprint": _safe_configuration_fingerprint(runtime_config),
+        "max_chat_tokens_per_cve": budgets.max_chat_tokens_per_cve,
     }
     if benchmark is not None:
         metadata["run_number"] = run_number
         metadata["expected_classification_file"] = str(benchmark.source_path)
-    log = {"schema_version": 2, "pipeline_metadata": metadata, "cves": {}}
+    log = {"schema_version": 4, "pipeline_metadata": metadata, "cves": {}}
     if benchmark is not None:
         log["aggregated_scores"] = {}
 
-    budgets = runtime_config.budgets
     run_budget = RunBudget.create(
         BudgetCaps(
             budgets.max_requests_per_run,
-            budgets.max_tokens_per_run,
             budgets.max_run_seconds,
         )
     )
     run_records: list[dict] = []
     run_exhaustion: BudgetExceeded | None = None
 
-    all_y_true: list[list[str]] = []
-    all_y_pred: list[list[str]] = []
-    for case in cases:
+    pending_cases: list[BenchmarkCase | str] = []
+    checkpoints: dict[str, CaseProgress] = {}
+    for case in chain(cases, pending_cases):
         cve_id = case.cve_id if isinstance(case, BenchmarkCase) else case
         expected = list(case.labels) if isinstance(case, BenchmarkCase) else None
         case_metadata = (
@@ -329,30 +360,37 @@ def _run_cases(
             else {}
         )
         LOGGER.info("%s Analyzing %s", run_label, cve_id)
-        stage_timer = StageTimingCallback(pipeline_names)
-        context = ExecutionContext.create(
-            cve_id,
-            BudgetCaps(
-                budgets.max_requests_per_cve,
-                budgets.max_tokens_per_cve,
-                budgets.max_cve_seconds,
-            ),
-            run_budget,
-        )
-        case_started = time.monotonic()
+        recovering = cve_id in checkpoints
+        if recovering:
+            progress = checkpoints.pop(cve_id)
+            progress.context.resume_pending()
+            chat_budget = progress.context.chat_budget
+            recovery_audit = {
+                **log["cves"][cve_id]["error"],
+                "pending_attempt": chat_budget.pending_attempt,
+                "excluded_chat_tokens": chat_budget.excluded,
+                "starting_operational_chat_tokens": chat_budget.used,
+            }
+        else:
+            caps = BudgetCaps(
+                budgets.max_requests_per_cve, budgets.max_cve_seconds
+            )
+            progress = CaseProgress(
+                {"cve_id": cve_id},
+                ExecutionContext.create(
+                    cve_id, caps, run_budget, max_chat_tokens=budgets.max_chat_tokens_per_cve
+                ),
+            )
+        context = progress.context
+        record_offset = len(context.records)
         try:
             if run_exhaustion is not None:
                 raise run_exhaustion
             run_budget.counter.check_available("run")
             with bind_execution_context(context):
-                if isinstance(pipeline_instance, lcr.RunnableSequence):
-                    state = pipeline_instance.invoke(
-                        {"cve_id": cve_id}, config={"callbacks": [stage_timer]}
-                    )
-                else:
-                    state = pipeline_instance.invoke({"cve_id": cve_id})
+                state = progress.invoke(pipeline_instance, pipeline_names)
                 context.check_time()
-            elapsed = time.monotonic() - case_started
+            elapsed = context.cve_counter.elapsed_seconds()
             predicted = state["cve_labels"]
             warnings = list(state.get("pipeline_warnings", []))
             status = "degraded" if warnings else "success"
@@ -379,14 +417,12 @@ def _run_cases(
             _attach_request_audit(entry, context)
             if state.get("reference_focus"):
                 entry["reference_focus"] = state["reference_focus"]
-            if stage_timer.records:
-                entry["stage_timings"] = stage_timer.records
+            if progress.timings:
+                entry["stage_timings"] = progress.timings
             if expected is not None:
                 entry["individual_scores"] = compute_individual_scores(
                     expected, predicted, taxonomy.all_labels
                 )
-                all_y_true.append(expected)
-                all_y_pred.append(predicted)
             log["cves"][cve_id] = entry
             LOGGER.info(
                 "%s %s finished: status=%s labels=%s duration=%.2fs",
@@ -401,32 +437,49 @@ def _run_cases(
             if budget_error is not None and budget_error.scope == "run":
                 run_exhaustion = budget_error
             details, safe_message = _serialize_pipeline_error(error, cve_id)
+            if isinstance(budget_error, ChatBudgetExceeded):
+                details.update(
+                    message=str(budget_error),
+                    required_tokens=budget_error.required_tokens,
+                    available_tokens=budget_error.available_tokens,
+                )
+                safe_message = f"{details['stage']} stage failed for {cve_id}: {budget_error}"
             technical_error = (
                 error.original_error if isinstance(error, PipelineStageError) else error
             )
+            deferred = (not recovering and budget_error is None and
+                        (classify_error(technical_error)[1] or credential_failure(technical_error)))
+            if deferred:
+                context.mark_pending(technical_error)
+                context.cve_counter.pause()
+                pending_cases.append(case)
+                checkpoints[cve_id] = progress
+                LOGGER.info("%s %s pending for recovery", run_label, cve_id)
             report_error(LOGGER, f"{run_label} {safe_message}", technical_error)
             partial_state = (
                 error.partial_state if isinstance(error, PipelineStageError) else {}
             )
             error_entry = {
-                "status": "error",
+                "status": "pending" if deferred else "error",
                 "pipeline_warnings": list(partial_state.get("pipeline_warnings", [])),
                 "error": details,
                 "error_message": safe_message,
                 "classification_output": ["ERROR"],
                 "classification_groups": partial_state.get("classification_groups", []),
                 "classification_assessment_complete": False,
-                "duration_seconds": time.monotonic() - case_started,
+                "duration_seconds": context.cve_counter.elapsed_seconds(),
                 "labels_motivation": {},
                 "labels_confidence": {},
                 "partial_stage_counts": _partial_stage_counts(partial_state),
                 **case_metadata,
             }
             _attach_request_audit(error_entry, context)
-            if stage_timer.records:
-                error_entry["stage_timings"] = stage_timer.records
+            if progress.timings:
+                error_entry["stage_timings"] = progress.timings
             log["cves"][cve_id] = error_entry
-        run_records.extend(context.records)
+        if recovering:
+            log["cves"][cve_id]["recovery_audit"] = recovery_audit
+        run_records.extend(context.records[record_offset:])
         log["request_audit_summary"] = aggregate_request_records(run_records)
         log["budget_usage"] = run_budget.counter.snapshot()
         _write_log(output_file, log)
@@ -437,6 +490,12 @@ def _run_cases(
     degraded = statuses.count("degraded")
     failed = statuses.count("error")
     if benchmark is not None:
+        all_y_true: list[list[str]] = []
+        all_y_pred: list[list[str]] = []
+        for entry in log["cves"].values():
+            if entry["status"] in {"success", "degraded"}:
+                all_y_true.append(entry["expected_labels"])
+                all_y_pred.append(entry["classification_output"])
         aggregation_complete = True
         if all_y_true:
             try:
@@ -604,51 +663,49 @@ def build_pipeline(runtime_config: RuntimeConfig, taxonomy: Taxonomy):
         write=chat_settings.write_timeout_seconds,
         pool=chat_settings.pool_timeout_seconds,
     )
-    chat_http_client = DefaultHttpxClient(timeout=chat_timeout)
+    chat_http_client = (
+        anthropic.DefaultHttpxClient(timeout=chat_timeout)
+        if chat_settings.resolved_provider == "anthropic"
+        else DefaultHttpxClient(timeout=chat_timeout)
+    )
+    keys = None
+    if chat_settings.api_keys:
+        keys = GeminiKeys((chat_settings.api_key, *chat_settings.api_keys))
+    chat_key = keys.current if keys is not None else chat_settings.api_key
     chat_pacer = MinimumIntervalPacer(chat_settings.request_delay_seconds)
+
+    chat_options = {"http_client": chat_http_client, "include_response_headers": True,
+                    "timeout": chat_timeout}
+    if chat_settings.resolved_provider == "anthropic":
+        # ChatAnthropic's timeout field accepts only a scalar. Inject the SDK
+        # client to preserve all four configured timeout phases without conversion.
+        chat_options = {"client": anthropic.Anthropic(
+            api_key=chat_settings.api_key, base_url=chat_settings.base_url,
+            http_client=chat_http_client, timeout=chat_timeout, max_retries=0,
+        )}
 
     summarizer_llm = init_chat_model(
         model=chat_settings.summarizer_model,
-        model_provider="openai",
-        api_key=chat_settings.api_key,
+        model_provider=chat_settings.resolved_provider,
+        api_key=chat_key,
         base_url=chat_settings.base_url,
-        temperature=chat_settings.summarizer_temperature,
-        http_client=chat_http_client,
-        timeout=chat_timeout,
+        **({"temperature": chat_settings.summarizer_temperature}
+           if chat_settings.summarizer_temperature is not None else {}),
+        **chat_options,
         max_retries=0,
         max_tokens=runtime_config.summarization.max_output_tokens,
-        include_response_headers=True,
-    )
-
-    summarizer = CVEAwareSummarizerNode(
-        model=summarizer_llm,
-        labels_descriptions=taxonomy.root_descriptions,
-        model_name=chat_settings.summarizer_model,
-        retry_policy=RetryPolicy(
-            max_attempts=runtime_config.summarization.max_attempts,
-            initial_backoff_seconds=retry_settings.initial_backoff_seconds,
-            max_backoff_seconds=retry_settings.max_backoff_seconds,
-            max_retry_after_seconds=retry_settings.max_retry_after_seconds,
-        ),
-        request_pacer=chat_pacer,
-        max_input_tokens=runtime_config.summarization.max_input_tokens,
-        max_output_tokens=runtime_config.summarization.max_output_tokens,
-        structured_repair_attempts=(
-            runtime_config.summarization.structured_repair_attempts
-        ),
     )
 
     classifier_llm = init_chat_model(
         model=chat_settings.classifier_model,
-        model_provider="openai",
-        api_key=chat_settings.api_key,
+        model_provider=chat_settings.resolved_provider,
+        api_key=chat_key,
         base_url=chat_settings.base_url,
-        temperature=chat_settings.classifier_temperature,
-        http_client=chat_http_client,
-        timeout=chat_timeout,
+        **({"temperature": chat_settings.classifier_temperature}
+           if chat_settings.classifier_temperature is not None else {}),
+        **chat_options,
         max_retries=0,
         max_tokens=runtime_config.classification.max_output_tokens,
-        include_response_headers=True,
     )
 
     classifier = CVEClassifierNode(
@@ -658,6 +715,7 @@ def build_pipeline(runtime_config: RuntimeConfig, taxonomy: Taxonomy):
         model_name=chat_settings.classifier_model,
         retry_policy=RetryPolicy(
             max_attempts=runtime_config.classification.max_attempts,
+            gemini_keys=keys,
             initial_backoff_seconds=retry_settings.initial_backoff_seconds,
             max_backoff_seconds=retry_settings.max_backoff_seconds,
             max_retry_after_seconds=retry_settings.max_retry_after_seconds,
@@ -666,6 +724,26 @@ def build_pipeline(runtime_config: RuntimeConfig, taxonomy: Taxonomy):
         max_output_tokens=runtime_config.classification.max_output_tokens,
         structured_repair_attempts=(
             runtime_config.classification.structured_repair_attempts
+        ),
+    )
+
+    summarizer = CVEAwareSummarizerNode(
+        model=summarizer_llm,
+        labels_descriptions=taxonomy.root_descriptions,
+        classification_cost=classifier.estimated_cost,
+        model_name=chat_settings.summarizer_model,
+        retry_policy=RetryPolicy(
+            max_attempts=runtime_config.summarization.max_attempts,
+            gemini_keys=keys,
+            initial_backoff_seconds=retry_settings.initial_backoff_seconds,
+            max_backoff_seconds=retry_settings.max_backoff_seconds,
+            max_retry_after_seconds=retry_settings.max_retry_after_seconds,
+        ),
+        request_pacer=chat_pacer,
+        max_input_tokens=runtime_config.summarization.max_input_tokens,
+        max_output_tokens=runtime_config.summarization.max_output_tokens,
+        structured_repair_attempts=(
+            runtime_config.summarization.structured_repair_attempts
         ),
     )
 
@@ -742,6 +820,7 @@ def main(
     verbose: bool = False,
     benchmark: bool = False,
     cve_ids: Sequence[str] = (),
+    max_chat_tokens_per_cve: int | None = None,
 ):
     """Build one live pipeline for the requested CVEs, optionally with scoring."""
 
@@ -753,6 +832,14 @@ def main(
 
     configure_console(verbose=verbose)
     runtime_config = validate_runtime_config()
+    if max_chat_tokens_per_cve is not None:
+        runtime_config = replace(
+            runtime_config,
+            budgets=replace(
+                runtime_config.budgets,
+                max_chat_tokens_per_cve=validate_chat_token_limit(max_chat_tokens_per_cve),
+            ),
+        )
     taxonomy = load_taxonomy(runtime_config.fixtures.resolved_taxonomy_file())
     selected_benchmark = None
     if benchmark:
@@ -766,6 +853,7 @@ def main(
         verbose=verbose,
         sensitive_values=(
             runtime_config.chat.api_key,
+            *runtime_config.chat.api_keys,
             runtime_config.embedding.api_key,
             runtime_config.nvd.api_key or "",
         ),
@@ -824,7 +912,17 @@ def cli(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="show the effective configuration and detailed stage summaries",
     )
+    parser.add_argument(
+        "--max-chat-tokens-per-cve",
+        type=int,
+        help="override the per-CVE chat token limit for this run",
+    )
     args = parser.parse_args(argv)
+    if args.max_chat_tokens_per_cve is not None:
+        try:
+            validate_chat_token_limit(args.max_chat_tokens_per_cve)
+        except ValueError as error:
+            parser.error(str(error))
     if not args.cve_ids:
         parser.error("provide one or more CVE IDs")
     configure_console(verbose=args.verbose)
@@ -834,6 +932,7 @@ def cli(argv: Sequence[str] | None = None) -> int:
             verbose=args.verbose,
             benchmark=args.benchmark,
             cve_ids=args.cve_ids,
+            max_chat_tokens_per_cve=args.max_chat_tokens_per_cve,
         )
     except KeyboardInterrupt:
         LOGGER.error("ERROR Pipeline interrupted by the user")

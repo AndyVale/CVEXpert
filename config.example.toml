@@ -3,9 +3,16 @@
 # ignored config.toml created from this file.
 
 [chat]
+# auto detects api.anthropic.com; use anthropic for native API gateways,
+# or openai for OpenAI-compatible gateways (including those serving Claude).
+provider = "auto"
 base_url = "http://localhost:8000/v1"
 api_key = "replace-with-chat-api-key"
+# For Gemini, replace api_key with a list shared by both chat stages:
+# api_keys = ["first-gemini-key", "second-gemini-key"]
 classifier_model = "your-classifier-model"
+# Temperatures are optional. Omit both temperature settings for Claude models
+# that reject sampling parameters; omission sends no temperature to the API.
 classifier_temperature = 0.0
 summarizer_model = "your-summarizer-model"
 summarizer_temperature = 0.0
@@ -68,9 +75,9 @@ query = "What type of vulnerability is it?"
 threshold = 0.6
 
 [fixtures]
-taxonomy_file = "fixtures/flat/taxonomy.json"
+taxonomy_file = "fixtures/hybrid/taxonomy.json"
 # Optional. Only read when the CLI uses --benchmark.
-expected_classification_file = "fixtures/flat/expected-classification.json"
+expected_classification_file = "fixtures/hybrid/expected-classification.json"
 
 [classification]
 # Approximate maximum input tokens for each classifier model call.
@@ -86,12 +93,11 @@ max_backoff_seconds = 30.0
 max_retry_after_seconds = 30.0
 
 [budgets]
+# max_chat_tokens_per_cve = 40000
 # Cooperative hard limits. Every external HTTP/model attempt counts as one request.
 max_requests_per_cve = 100
-max_tokens_per_cve = 250000
 max_cve_seconds = 600.0
 max_requests_per_run = 5000
-max_tokens_per_run = 10000000
 max_run_seconds = 21600.0
 
 [evaluation]

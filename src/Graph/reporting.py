@@ -251,13 +251,15 @@ def render_runtime_config(
         (
             "chat",
             "classifier temperature",
-            str(runtime_config.chat.classifier_temperature),
+            str(runtime_config.chat.classifier_temperature)
+            if runtime_config.chat.classifier_temperature is not None else "provider default",
         ),
         ("chat", "summarizer model", runtime_config.chat.summarizer_model),
         (
             "chat",
             "summarizer temperature",
-            str(runtime_config.chat.summarizer_temperature),
+            str(runtime_config.chat.summarizer_temperature)
+            if runtime_config.chat.summarizer_temperature is not None else "provider default",
         ),
         (
             "chat",
@@ -311,6 +313,11 @@ def render_runtime_config(
             "classification",
             "maximum input tokens",
             str(runtime_config.classification.max_input_tokens),
+        ),
+        (
+            "budgets",
+            "maximum chat tokens per CVE",
+            str(runtime_config.budgets.max_chat_tokens_per_cve or "not configured"),
         ),
         (
             "evaluation",

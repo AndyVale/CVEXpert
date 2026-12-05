@@ -102,6 +102,23 @@ class RuntimeConfigurationTests(unittest.TestCase):
             settings = config.load_runtime_config(self._write_config(temp_dir, without_cases))
         self.assertIsNone(settings.fixtures.resolved_expected_classification_file())
 
+    def test_chat_temperatures_can_be_omitted_independently(self):
+        for omitted in ("classifier", "summarizer"):
+            with self.subTest(omitted=omitted), tempfile.TemporaryDirectory() as temp_dir:
+                content = VALID_CONFIG.replace(f"{omitted}_temperature = 0.0\n", "")
+                settings = config.load_runtime_config(self._write_config(temp_dir, content))
+                self.assertIsNone(getattr(settings.chat, f"{omitted}_temperature"))
+                retained = "summarizer" if omitted == "classifier" else "classifier"
+                self.assertEqual(getattr(settings.chat, f"{retained}_temperature"), 0.0)
+
+    def test_explicit_chat_temperatures_remain_validated(self):
+        for stage in ("classifier", "summarizer"):
+            for value in ("true", '"default"', "-0.1"):
+                with self.subTest(stage=stage, value=value), tempfile.TemporaryDirectory() as temp_dir:
+                    content = VALID_CONFIG.replace(f"{stage}_temperature = 0.0", f"{stage}_temperature = {value}")
+                    with self.assertRaises(config.RuntimeConfigurationError):
+                        config.load_runtime_config(self._write_config(temp_dir, content))
+
     def test_classifier_budget_must_be_positive_integer(self):
         for invalid in ("0", "-1", "true", "12.5"):
             with self.subTest(invalid=invalid):
@@ -225,7 +242,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
         self.assertEqual(example["embedding"]["request_delay_seconds"], 0.0)
         self.assertEqual(example["nvd"]["request_delay_seconds"], 6.1)
         self.assertFalse(example["embedding"]["check_embedding_ctx_length"])
-        self.assertEqual(example["fixtures"]["taxonomy_file"], "fixtures/flat/taxonomy.json")
+        self.assertEqual(example["fixtures"]["taxonomy_file"], "fixtures/hybrid/taxonomy.json")
         self.assertEqual(example["classification"]["max_input_tokens"], 12000)
         self.assertEqual(example["budgets"]["max_requests_per_cve"], 100)
         self.assertEqual(example["references"]["max_redirects"], 5)

@@ -260,10 +260,8 @@ class RunnerTests(unittest.TestCase):
                 make_runtime_config(temp_dir),
                 budgets=BudgetSettings(
                     max_requests_per_cve=10,
-                    max_tokens_per_cve=100,
                     max_cve_seconds=100,
                     max_requests_per_run=1,
-                    max_tokens_per_run=100,
                     max_run_seconds=100,
                 ),
             )
@@ -285,36 +283,6 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(log["cves"]["CVE-TWO"]["error"]["stage"], "budget")
         self.assertEqual(log["cves"]["CVE-TWO"]["request_audit"], [])
         self.assertEqual(log["request_audit_summary"]["requests"], 1)
-
-    def test_cve_token_budget_fails_before_external_attempt(self):
-        pipeline = RequestingPipeline()
-        with tempfile.TemporaryDirectory() as temp_dir:
-            runtime_config = replace(
-                make_runtime_config(temp_dir),
-                budgets=BudgetSettings(
-                    max_requests_per_cve=10,
-                    max_tokens_per_cve=9,
-                    max_cve_seconds=100,
-                    max_requests_per_run=10,
-                    max_tokens_per_run=100,
-                    max_run_seconds=100,
-                ),
-            )
-            CVE_expert_seq.run_classification(
-                pipeline,
-                ["FakePipeline"],
-                runtime_config,
-                TEST_TAXONOMY,
-                ["CVE-2024-0001"],
-            )
-            output_path = next(Path(temp_dir).glob("CLASSIFY_*.json"))
-            entry = json.loads(output_path.read_text())["cves"]["CVE-2024-0001"]
-
-        self.assertEqual(entry["status"], "error")
-        self.assertEqual(entry["error"]["stage"], "budget")
-        self.assertIn("CVE token", entry["error"]["message"])
-        self.assertEqual(entry["request_audit"], [])
-        self.assertEqual(entry["budget_usage"]["requests"], 0)
 
     def test_real_sequence_logs_stage_timings_for_success_and_error(self):
         def pass_stage(state):
@@ -510,7 +478,7 @@ class RunnerTests(unittest.TestCase):
         )
         self.assertEqual(log["aggregated_scores"]["f1"], 1.0)
         self.assertEqual(log["aggregated_scores"]["accuracy"], 1.0)
-        self.assertEqual(log["schema_version"], 2)
+        self.assertEqual(log["schema_version"], 4)
         UUID(log["pipeline_metadata"]["run_id"])
         self.assertEqual(log["pipeline_metadata"]["run_number"], 0)
         self.assertNotIn("RUN_N", log["pipeline_metadata"])
@@ -696,7 +664,7 @@ class RunnerTests(unittest.TestCase):
             log = json.loads(output_path.read_text(encoding="utf-8"))
 
         self.assertEqual(log["cves"]["CVE-SUCCESS"]["status"], "success")
-        self.assertEqual(pipeline.invocations, list(test_cves))
+        self.assertEqual(pipeline.invocations, [*test_cves, "CVE-ERROR"])
         self.assertEqual(log["cves"]["CVE-DEGRADED"]["status"], "degraded")
         self.assertEqual(
             log["cves"]["CVE-DEGRADED"]["pipeline_warnings"],
@@ -800,7 +768,7 @@ class RunnerTests(unittest.TestCase):
                 return_value="Finished: Run 0",
             ) as run,
         ):
-            result = CVE_expert_seq.main(benchmark=True, cve_ids=["CVE-2024-0001"])
+            result = CVE_expert_seq.main(benchmark=True, cve_ids=["CVE-2024-0001"], max_chat_tokens_per_cve=None)
 
         validate.assert_called_once_with()
         load_taxonomy.assert_called_once_with(runtime_config.fixtures.resolved_taxonomy_file())
@@ -847,10 +815,10 @@ class RunnerTests(unittest.TestCase):
                 return_value="CONFIG TABLE",
             ) as render_config,
         ):
-            CVE_expert_seq.main(verbose=False, benchmark=True, cve_ids=["CVE-2024-0001"])
+            CVE_expert_seq.main(verbose=False, benchmark=True, cve_ids=["CVE-2024-0001"], max_chat_tokens_per_cve=None)
             render_config.assert_not_called()
 
-            CVE_expert_seq.main(verbose=True, benchmark=True, cve_ids=["CVE-2024-0001"])
+            CVE_expert_seq.main(verbose=True, benchmark=True, cve_ids=["CVE-2024-0001"], max_chat_tokens_per_cve=None)
             render_config.assert_called_once()
 
     def test_main_classifies_explicit_ids_without_loading_configured_benchmark(self):
@@ -885,7 +853,7 @@ class RunnerTests(unittest.TestCase):
             patch.object(CVE_expert_seq, "build_pipeline") as build,
             self.assertRaisesRegex(ValueError, "expected_classification_file"),
         ):
-            CVE_expert_seq.main(benchmark=True, cve_ids=["CVE-2024-0001"])
+            CVE_expert_seq.main(benchmark=True, cve_ids=["CVE-2024-0001"], max_chat_tokens_per_cve=None)
         build.assert_not_called()
 
     def test_main_rejects_missing_expected_cve_before_client_creation(self):
@@ -944,7 +912,7 @@ class RunnerTests(unittest.TestCase):
             exit_code = CVE_expert_seq.cli(["--verbose", "--benchmark", "CVE-2024-0001"])
 
         self.assertEqual(exit_code, 0)
-        main.assert_called_once_with(verbose=True, benchmark=True, cve_ids=["CVE-2024-0001"])
+        main.assert_called_once_with(verbose=True, benchmark=True, cve_ids=["CVE-2024-0001"], max_chat_tokens_per_cve=None)
 
     def test_cli_passes_explicit_cve_ids_to_classification_mode(self):
         with patch.object(CVE_expert_seq, "main") as main:
@@ -954,6 +922,7 @@ class RunnerTests(unittest.TestCase):
             verbose=False,
             benchmark=False,
             cve_ids=["CVE-2024-0001", "CVE-2024-0002"],
+            max_chat_tokens_per_cve=None,
         )
 
     def test_cli_requires_cve_ids_with_or_without_benchmark(self):

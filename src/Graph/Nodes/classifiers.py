@@ -1,10 +1,9 @@
-import json
-import math
 from typing import NoReturn
 
 from Definitions.fixtures import Taxonomy, TaxonomyLabel
+from Graph.audit import current_execution_context
 from Graph.errors import PipelineStageError
-from Graph.model_requests import invoke_structured
+from Graph.model_requests import estimated_structured_input_tokens, invoke_structured
 from Graph.reporting import get_logger
 from Graph.resilience import RetryPolicy
 from Graph.state import CVEClassifierState
@@ -118,6 +117,10 @@ ALLOWED LABELS:
         except Exception as error:
             _raise_classifier_error(cve_id, error)
 
+class ClassificationInputTooLarge(ValueError):
+    """The classifier cannot fit its evidence and at least one label."""
+
+
 class CVEClassifierNode:
     """Classify against token-bounded groups of a validated taxonomy."""
 
@@ -200,10 +203,7 @@ Return a structured object with a non-empty "labels" array containing only these
         self, cve_id: str, rag_content: str, labels: list[TaxonomyLabel]
     ) -> int:
         prompt = self._get_prompt(cve_id, rag_content, labels)
-        schema = json.dumps(
-            self._schema(labels), ensure_ascii=False, separators=(",", ":")
-        )
-        return math.ceil(1.2 * len((prompt + schema).encode("utf-8")) / 3)
+        return estimated_structured_input_tokens(prompt, self._schema(labels))
 
     def _groups(
         self, cve_id: str, rag_content: str
@@ -216,18 +216,30 @@ Return a structured object with a non-empty "labels" array containing only these
                 current = candidate
                 continue
             if not current:
-                raise ValueError(
+                raise ClassificationInputTooLarge(
                     f"Classifier input budget cannot fit CVE evidence and label {label.id}"
                 )
             groups.append(current)
             current = [label]
             if self._estimated_input_tokens(cve_id, rag_content, current) > self.max_input_tokens:
-                raise ValueError(
+                raise ClassificationInputTooLarge(
                     f"Classifier input budget cannot fit CVE evidence and label {label.id}"
                 )
         if current:
             groups.append(current)
         return groups
+
+    def _group_costs(
+        self, cve_id: str, rag_content: str, groups: list[list[TaxonomyLabel]]
+    ) -> list[int]:
+        return [
+            self._estimated_input_tokens(cve_id, rag_content, group) + self.max_output_tokens
+            for group in groups
+        ]
+
+    def estimated_cost(self, state: CVEClassifierState) -> int:
+        cve_id, rag_content = state["cve_id"], state["rag"]
+        return sum(self._group_costs(cve_id, rag_content, self._groups(cve_id, rag_content)))
 
     def __call__(self, state: CVEClassifierState) -> CVEClassifierState:
         cve_id = state.get("cve_id", "Unknown")
@@ -238,9 +250,18 @@ Return a structured object with a non-empty "labels" array containing only these
             if not isinstance(rag_content, str) or not rag_content.strip():
                 raise ValueError("Classifier requires non-empty RAG content")
             groups = self._groups(cve_id, rag_content)
+            context = current_execution_context()
+            group_costs = [0] * len(groups)
+            reserved = 0
+            if context is not None and context.chat_budget.limit is not None:
+                group_costs = self._group_costs(cve_id, rag_content, groups)
+                reserved = sum(group_costs)
+                context.chat_budget.final_classification = reserved
+                context.chat_budget.check(reserved)
             selected: list[str] = []
             group_results: list[dict] = []
-            for group_index, group in enumerate(groups, start=1):
+            for group_index, (group, cost) in enumerate(zip(groups, group_costs), start=1):
+                reserved -= cost
                 schema = self._schema(group)
                 prompt = self._get_prompt(cve_id, rag_content, group)
                 group_labels = invoke_structured(
@@ -259,6 +280,7 @@ Return a structured object with a non-empty "labels" array containing only these
                     max_input_tokens=self.max_input_tokens,
                     max_output_tokens=self.max_output_tokens,
                     repair_attempts=self.structured_repair_attempts,
+                    chat_reserve=reserved,
                 )
                 group_results.append({"group": group_index, "candidate_labels": [label.id for label in group], "labels": group_labels})
                 selected.extend(label for label in group_labels if label not in {"no_matching_label", "not_enough_information"})

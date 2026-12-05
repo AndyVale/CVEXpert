@@ -1,5 +1,9 @@
+from collections.abc import Callable
+
 from tqdm import tqdm
-from Graph.audit import BudgetExceeded
+from Graph.audit import BudgetExceeded, ChatBudget, ChatBudgetExceeded, current_execution_context
+from Graph.Nodes.classifiers import ClassificationInputTooLarge
+from Graph.Nodes.formatters import formatter
 from Graph.errors import PipelineStageError, make_pipeline_warning
 from Graph.model_requests import invoke_structured, truncate_text_for_prompt
 from Graph.reporting import get_logger, report_warning
@@ -196,6 +200,22 @@ EXTRACTED TEXT TO ANALYZE:
                 "summaries": summaries_dict,
                 "pipeline_warnings": warnings}
 
+
+def _record_budget_omission(
+    budget: ChatBudget, warnings: list, source: str, error: BaseException, reason: str
+) -> None:
+    omission = {"source": source, "reason": reason}
+    if isinstance(error, ChatBudgetExceeded):
+        omission.update(required_tokens=error.required_tokens, available_tokens=error.available_tokens)
+    budget.omitted_references.append(omission)
+    _record_summary_warning(
+        warnings,
+        source=source,
+        error=error,
+        safe_message="Reference summary omitted to protect the classification budget",
+    )
+
+
 class CVEAwareSummarizerNode:
     """
     A LangGraph node that summarizes filtered technical chunks for each reference URL,
@@ -222,6 +242,7 @@ class CVEAwareSummarizerNode:
         max_input_tokens: int = 12_000,
         max_output_tokens: int = 768,
         structured_repair_attempts: int = 1,
+        classification_cost: Callable[[CVEClassifierState], int] | None = None,
     ):
         """
         Initializes the CVEAwareSummarizerNode with a pre-initialized LLM.
@@ -250,6 +271,7 @@ class CVEAwareSummarizerNode:
         self.max_input_tokens = max_input_tokens
         self.max_output_tokens = max_output_tokens
         self.structured_repair_attempts = structured_repair_attempts
+        self.classification_cost = classification_cost
 
     def _get_prompt(self, text: str, cve_id: str, nvd_description: str) -> str:
         """
@@ -322,6 +344,33 @@ Return a JSON object with:
             len(filtered_chunks_dict),
         )
 
+        context = current_execution_context()
+        budget = context.chat_budget if context is not None else None
+        if budget is not None and budget.limit is None:
+            budget = None
+
+        def reserve_for(summaries: dict[str, str]) -> int:
+            if self.classification_cost is None:
+                raise RuntimeError("Chat budget requires a classification cost estimator")
+            return self.classification_cost(
+                formatter({**state, "summaries": summaries}, report=False)
+            )
+
+        retained_cost = 0
+        if budget is not None:
+            try:
+                retained_cost = reserve_for({})
+                budget.minimum_classification = retained_cost
+            except ClassificationInputTooLarge as error:
+                raise PipelineStageError(
+                    stage="classify",
+                    cve_id=cve_id,
+                    error=error,
+                    safe_message="Classifier input limit cannot fit NVD evidence and a label",
+                    partial_state=state,
+                ) from error
+            budget.check(retained_cost)
+
         if not filtered_chunks_dict:
             _report_summary_completion(
                 reference_count=0,
@@ -333,13 +382,19 @@ Return a JSON object with:
         for reference_index, (url, chunks) in enumerate(
             tqdm(filtered_chunks_dict.items(), "Summarizing filtered chunks"), start=1
         ):
-            # Skip empty or gap-only chunks
-            if not chunks or all(c == "..." for c in chunks):
+            text_to_analyze = "\n\n".join(chunks).strip()
+            if not any(chunk.strip() not in {"", "..."} for chunk in chunks):
                 continue
 
-            text_to_analyze = "\n\n".join(chunks).strip()
-            
             try:
+                reserved = 0
+                if budget is not None:
+                    # Invert the byte-based token estimate for a projected summary.
+                    projected_summary = "x" * (5 * self.max_output_tokens // 2)
+                    reserved = max(
+                        retained_cost, reserve_for({**summaries_dict, url: projected_summary})
+                    )
+
                 prompt_builder = lambda value: self._get_prompt(
                     value, cve_id, nvd_description + "\n\n" + state.get("cwe_context", "") + "\n\n" + state.get("cwe_context", "")
                 )
@@ -370,11 +425,24 @@ Return a JSON object with:
                     max_input_tokens=self.max_input_tokens,
                     max_output_tokens=self.max_output_tokens,
                     repair_attempts=self.structured_repair_attempts,
+                    chat_reserve=reserved,
                 )
 
                 if is_cve_related:
+                    if budget is not None:
+                        actual_cost = reserve_for({**summaries_dict, url: summary})
+                        budget.check(actual_cost)
+                        retained_cost = actual_cost
                     summaries_dict[url] = summary
 
+            except (ChatBudgetExceeded, ClassificationInputTooLarge) as error:
+                if budget is None:
+                    raise
+                reason = (
+                    "classifier_input_limit" if isinstance(error, ClassificationInputTooLarge)
+                    else "chat_budget"
+                )
+                _record_budget_omission(budget, warnings, url, error, reason)
             except BudgetExceeded as error:
                 raise PipelineStageError(
                     stage="summarize",
@@ -395,6 +463,17 @@ Return a JSON object with:
                     safe_message="CVE-aware reference summarization failed",
                 )
                 continue
+
+        # Provider usage can exceed the reservation. Keep the earliest evidence
+        # that still fits before handing off to the classifier.
+        if budget is not None:
+            while summaries_dict:
+                try:
+                    budget.check(reserve_for(summaries_dict))
+                    break
+                except ChatBudgetExceeded as error:
+                    url, _ = summaries_dict.popitem()
+                    _record_budget_omission(budget, warnings, url, error, "chat_budget")
 
         _report_summary_completion(
             reference_count=len(filtered_chunks_dict),

@@ -78,9 +78,9 @@ class StructuredRequestTests(unittest.TestCase):
                 raw_result({"labels": ["XSS"]}),
             ]
         )
-        run = RunBudget.create(BudgetCaps(10, 100_000, 100))
+        run = RunBudget.create(BudgetCaps(10, 100))
         context = ExecutionContext.create(
-            "CVE-2024-0001", BudgetCaps(10, 100_000, 100), run
+            "CVE-2024-0001", BudgetCaps(10, 100), run
         )
         schema = CVEClassifierNode._schema(list(TEST_TAXONOMY.labels))
 
@@ -198,9 +198,9 @@ class StructuredRequestTests(unittest.TestCase):
             ),
             pacer=None,
         )
-        run = RunBudget.create(BudgetCaps(10, 100_000, 100))
+        run = RunBudget.create(BudgetCaps(10, 100))
         context = ExecutionContext.create(
-            "CVE-2024-0001", BudgetCaps(10, 100_000, 100), run
+            "CVE-2024-0001", BudgetCaps(10, 100), run
         )
 
         with (

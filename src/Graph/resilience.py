@@ -9,6 +9,7 @@ import random
 import time
 from typing import Any, Callable, TypeVar
 
+import anthropic
 import httpx
 import openai
 import requests
@@ -32,12 +33,39 @@ RATE_LIMIT_HEADERS = {
 }
 
 
+class GeminiKeys:
+    """Active credential shared by the two synchronous chat stages."""
+
+    def __init__(self, keys: tuple[str, ...]):
+        self.keys = keys
+        self.index = 0
+
+    def current(self) -> str:
+        return self.keys[self.index]
+
+
+def credential_failure(error: BaseException) -> bool:
+    status = _status_code(error)
+    if status in {401, 402, 429}:
+        return True
+    if status not in {400, 403}:
+        return False
+    body = str(getattr(error, "body", "")).lower()
+    return any(code in body for code in (
+        "api_key_invalid", "api_key_expired", "api_key_service_blocked",
+        "api key not valid", "invalid api key", "api_key_revoked", "api_key_blocked",
+        "api key was revoked", "api key has expired", "reported as leaked",
+        "quota_exceeded", "resource_exhausted", "insufficient_quota",
+    ))
+
+
 @dataclass(frozen=True)
 class RetryPolicy:
     max_attempts: int = 3
     initial_backoff_seconds: float = 1.0
     max_backoff_seconds: float = 30.0
     max_retry_after_seconds: float = 30.0
+    gemini_keys: GeminiKeys | None = None
 
 
 def _status_code(error: BaseException) -> int | None:
@@ -101,6 +129,7 @@ def classify_error(error: BaseException) -> tuple[str, bool]:
             httpx.NetworkError,
             openai.APITimeoutError,
             openai.APIConnectionError,
+            anthropic.APIConnectionError,
         ),
     ):
         return "transport", True
@@ -142,7 +171,8 @@ def execute_with_retry(
     pacer: Callable[[], float] | None = None,
     estimated_input_tokens: int = 0,
     estimated_output_tokens: int = 0,
-    usage: Callable[[T], tuple[int, int] | None] | None = None,
+    chat_reserve: int | None = None,
+    usage: Callable[[T], tuple[int, int] | tuple[int, int, int] | None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     random_uniform: Callable[[float, float], float] = random.uniform,
@@ -154,13 +184,21 @@ def execute_with_retry(
     scope = current_request_scope()
     context = current_execution_context()
     estimated_total = estimated_input_tokens + estimated_output_tokens
+    is_chat = chat_reserve is not None
 
-    for attempt in range(1, policy.max_attempts + 1):
+    attempt = 0
+    ordinary_attempt = 1
+    keys = policy.gemini_keys
+    switches = 0
+    while True:
+        attempt += 1
         if context is not None:
             context.check_time()
+            if chat_reserve is not None:
+                context.chat_budget.check(estimated_total + chat_reserve)
         pacing_seconds = pacer() if pacer is not None else 0.0
         if context is not None:
-            context.authorize_request(estimated_total)
+            context.authorize_request(estimated_total, chat_reserve=chat_reserve)
         started_at = utc_now()
         started = clock()
         try:
@@ -172,16 +210,17 @@ def execute_with_retry(
                 usage_source = "estimate" if estimated_total else "unavailable"
                 actual_total = estimated_total
             else:
-                input_tokens, output_tokens = provider_usage
-                actual_total = input_tokens + output_tokens
+                input_tokens, output_tokens = provider_usage[:2]
+                actual_total = provider_usage[2] if len(provider_usage) == 3 else input_tokens + output_tokens
                 usage_source = "provider"
                 if context is not None:
-                    context.reconcile_tokens(estimated_total, actual_total)
+                    context.reconcile_tokens(estimated_total, actual_total, is_chat=is_chat)
             request_id, status, rate_limits = _response_metadata(result)
             if context is not None:
                 context.add_record(
                     {
                         **scope,
+                        "is_chat": is_chat,
                         "attempt": attempt,
                         "started_at": started_at,
                         "completed_at": utc_now(),
@@ -204,7 +243,8 @@ def execute_with_retry(
         except Exception as error:
             category, retryable = classify_error(error)
             retry_after = _retry_after_seconds(error)
-            will_retry = retryable and attempt < policy.max_attempts
+            rotate = keys is not None and credential_failure(error) and switches < len(keys.keys) - 1
+            will_retry = rotate or (retryable and ordinary_attempt < policy.max_attempts)
             if retry_after is not None and retry_after > policy.max_retry_after_seconds:
                 will_retry = False
                 category = "retry_after_exceeds_limit"
@@ -212,7 +252,7 @@ def execute_with_retry(
             if will_retry:
                 exponential_cap = min(
                     policy.max_backoff_seconds,
-                    policy.initial_backoff_seconds * (2 ** (attempt - 1)),
+                    policy.initial_backoff_seconds * (2 ** (ordinary_attempt - 1)),
                 )
                 delay = random_uniform(0.0, exponential_cap)
                 if retry_after is not None:
@@ -223,9 +263,10 @@ def execute_with_retry(
                     category = "retry_delay_exceeds_deadline"
             request_id, status, rate_limits = _response_metadata(error)
             if context is not None:
-                context.add_record(
+                request_index = context.add_record(
                     {
                         **scope,
+                        "is_chat": is_chat,
                         "attempt": attempt,
                         "started_at": started_at,
                         "completed_at": utc_now(),
@@ -244,8 +285,13 @@ def execute_with_retry(
                         "rate_limits": rate_limits,
                     }
                 )
+                if is_chat and not will_retry:
+                    context.terminal_chat_error = (error, request_index)
             if not will_retry:
                 raise
+            if rotate:
+                keys.index = (keys.index + 1) % len(keys.keys)
+                switches += 1
+            else:
+                ordinary_attempt += 1
             sleep(delay)
-
-    raise AssertionError("Retry loop exited unexpectedly")
