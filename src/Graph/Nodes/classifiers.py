@@ -25,8 +25,14 @@ def _validate_labels(labels, allowed_labels: list[str]) -> list[str]:
         raise ValueError("Classifier returned an unsupported label")
     if len(labels) != len(set(labels)):
         raise ValueError("Classifier returned duplicate labels")
-    if set(labels) & {"no_matching_label", "not_enough_information"} and len(labels) > 1:
-        raise ValueError("no_matching_label cannot be combined with vulnerability labels")
+    if len(labels) > 1:
+        guidance = []
+        if "no_matching_label" in labels:
+            guidance.append("Use no_matching_label alone when the evidence rules out all candidates.")
+        if "not_enough_information" in labels:
+            guidance.append("Use not_enough_information alone when the evidence is insufficient to decide.")
+        if guidance:
+            raise ValueError(" ".join([*guidance, "If any candidates match, return only matching labels."]))
     return labels
 
 

@@ -72,6 +72,26 @@ class TaxonomyClassifierTests(unittest.TestCase):
             ["Child", "no_matching_label", "not_enough_information"],
         )
 
+    def test_repair_prompt_explains_each_mixed_outcome(self):
+        no_match = "no_matching_label"
+        uncertain = "not_enough_information"
+        cases = [
+            (["Child", no_match], ["Child"], True, False),
+            ([uncertain, "Child"], [uncertain], False, True),
+            ([uncertain, no_match], [no_match], True, True),
+        ]
+        for mixed, corrected, explains_no_match, explains_uncertainty in cases:
+            with self.subTest(mixed=mixed):
+                model = RecordingModel([{"labels": mixed}, {"labels": corrected}])
+                result = CVEClassifierNode(model, TAXONOMY, 12000)(STATE)
+                self.assertEqual(result["cve_labels"], corrected)
+                problem = model.prompts[1].split("VALIDATION PROBLEM:\n")[1].split("\n\n")[0]
+                self.assertEqual("no_matching_label alone" in problem, explains_no_match)
+                self.assertEqual("rules out all candidates" in problem, explains_no_match)
+                self.assertEqual("not_enough_information alone" in problem, explains_uncertainty)
+                self.assertEqual("insufficient to decide" in problem, explains_uncertainty)
+                self.assertIn("return only matching labels", problem)
+
     def test_all_groups_none_yields_one_none(self):
         model = RecordingModel([{"labels": ["no_matching_label"]}] * 3)
         node = CVEClassifierNode(model, TAXONOMY, one_label_budget())

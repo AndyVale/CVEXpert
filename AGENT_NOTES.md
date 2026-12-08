@@ -731,3 +731,6 @@ When resuming work:
 ## 2026-12-05 — Gemini keys per VS Code run
 - The 50k, 100k and 200k profiles each have a separate masked Gemini key prompt. Comma-separated `API_KEYS` replaces chat credentials only for the process. The embedding key still comes from the shared local TOML. Both overrides leave the TOML untouched.
 - Verified distinct input IDs, profile references and README launcher generation, plus 143 offline tests and compile/diff checks. The extra UI smoke test in the temporary workspace was restricted by VS Code workspace trust. No live pipeline calls.
+
+## 2026-12-08 — Exclusive outcome repair guidance
+- Mixed-label validation now explains the specific reserved outcome(s) present and directs the model to return only matching labels when applicable. Validation and scoring rules are unchanged. Offline repair-prompt regression covers both individual outcomes and their combination; all 144 tests pass.
