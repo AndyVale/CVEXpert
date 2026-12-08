@@ -487,7 +487,7 @@ class RunnerTests(unittest.TestCase):
         self.assertGreaterEqual(log["pipeline_metadata"]["duration_seconds"], 0)
         self.assertEqual(
             log["pipeline_metadata"]["prompt_versions"],
-            {"summarizer": "cve-aware-v2", "classifier": "taxonomy-most-specific-v3"},
+            {"summarizer": "cve-aware-v3", "classifier": "taxonomy-most-specific-v3"},
         )
         self.assertEqual(len(log["pipeline_metadata"]["configuration_fingerprint"]), 64)
         self.assertIn("httpx", log["pipeline_metadata"]["direct_dependency_versions"])

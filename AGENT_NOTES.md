@@ -734,3 +734,6 @@ When resuming work:
 
 ## 2026-12-08 — Exclusive outcome repair guidance
 - Mixed-label validation now explains the specific reserved outcome(s) present and directs the model to return only matching labels when applicable. Validation and scoring rules are unchanged. Offline repair-prompt regression covers both individual outcomes and their combination; all 144 tests pass.
+
+## 2026-12-08 — Summarizer CWE context
+- Reproduced duplicate recorded CWE text in each reference prompt. Compose NVD and CWE context once and use the same builder for truncation and invocation. Prompt version cve-aware-v3. The two-source regression failed before the fix and all 145 offline tests pass after it.

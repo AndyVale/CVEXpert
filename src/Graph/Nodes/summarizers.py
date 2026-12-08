@@ -12,7 +12,7 @@ from Graph.state import CVEClassifierState
 
 
 LOGGER = get_logger("summarize")
-SUMMARIZER_PROMPT_VERSION = "cve-aware-v2"
+SUMMARIZER_PROMPT_VERSION = "cve-aware-v3"
 SUMMARIZER_SCHEMA_VERSION = "cve-summary-v1"
 
 
@@ -337,7 +337,13 @@ Return a JSON object with:
         
         # Extract context from state
         cve_id = state["cve_id"]
-        nvd_description = state["nvd_description"]
+        nvd_context = state["nvd_description"]
+        if cwe_context := state.get("cwe_context"):
+            nvd_context += "\n\n" + cwe_context
+
+        def prompt_builder(text: str) -> str:
+            return self._get_prompt(text, cve_id, nvd_context)
+
         LOGGER.debug(
             "CVE-aware summarization started for %s: references=%s",
             cve_id,
@@ -395,9 +401,6 @@ Return a JSON object with:
                         retained_cost, reserve_for({**summaries_dict, url: projected_summary})
                     )
 
-                prompt_builder = lambda value: self._get_prompt(
-                    value, cve_id, nvd_description + "\n\n" + state.get("cwe_context", "") + "\n\n" + state.get("cwe_context", "")
-                )
                 bounded_text, was_truncated = truncate_text_for_prompt(
                     text_to_analyze,
                     prompt_builder=prompt_builder,

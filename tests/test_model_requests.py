@@ -121,6 +121,20 @@ class StructuredRequestTests(unittest.TestCase):
         self.assertNotIn("return no_matching_label", serialized)
         self.assertNotIn("authorization", serialized)
 
+    def test_summarizer_includes_recorded_cwe_context_once_per_reference(self):
+        cwe = "Recorded weakness: CWE-79"
+        sources = {"https://one.test": ["First excerpt"], "https://two.test": ["Second excerpt"]}
+        model = RawStructuredModel([
+            raw_result({"is_cve_related": False, "summary": ""}) for _ in sources
+        ])
+        node = CVEAwareSummarizerNode(model, {"XSS": "Script injection"})
+        node({"cve_id": "CVE-2024-0001", "nvd_description": "NVD description",
+              "cwe_context": cwe, "nvd_filtered_chunks": sources})
+
+        self.assertEqual(len(model.prompts), len(sources))
+        for prompt in model.prompts:
+            self.assertEqual(prompt.count(cwe), 1)
+
     def test_summarizer_degrades_after_exhausted_repair(self):
         model = RawStructuredModel(
             [raw_result({"bad": True}), raw_result({"is_cve_related": "yes"})]
