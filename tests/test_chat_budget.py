@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from classifier_responses import classified
 import unittest
 from unittest.mock import patch
 
@@ -36,7 +37,7 @@ from test_linear_pipeline import TEST_TAXONOMY, make_benchmark, make_runtime_con
 CVE = "CVE-2024-0001"
 OTHER = "CVE-2024-0002"
 EVIDENCE = {"cve_id": CVE, "nvd_description": "NVD evidence", "cwe_context": "CWE evidence"}
-SUCCESS = {"labels": ["XSS"]}
+SUCCESS = classified(["XSS"], "NVD evidence")
 SUMMARY = {"is_cve_related": True, "summary": "Additional evidence."}
 NO_RETRY = RetryPolicy(max_attempts=1)
 
@@ -203,8 +204,8 @@ class ChatBudgetTests(unittest.TestCase):
         self.assertEqual(entry["status"], "degraded")
         self.assertEqual(len(summaries.prompts), 2)
         self.assertEqual(list(entry["summaries"]), ["ref-1", "ref-2"])
-        self.assertIn("[Technical Insight from Reference 2]", labels.prompts[0])
-        self.assertNotIn("[Technical Insight from Reference 3]", labels.prompts[0])
+        self.assertIn("[REF_2]", labels.prompts[0])
+        self.assertNotIn("[REF_3]", labels.prompts[0])
         self.assertEqual(entry["chat_budget"]["omitted_reference_count"], 1)
         omission, = entry["chat_budget"]["omitted_references"]
         self.assertEqual(omission["source"], "ref-3")

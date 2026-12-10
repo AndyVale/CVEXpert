@@ -750,3 +750,8 @@ When resuming work:
 
 ## 2026-12-09 — Optional NVD weakness context
 - The CLI flag --no-cwe skips NVD weakness extraction and local CWE catalogue lookup. Run metadata includes include_nvd_cwe. Only the hybrid 50k launch profile passes the flag; the 20k and 25k profiles retain CWE context. Verified launcher arguments against the 50-case fixture and all 147 offline tests. No live requests.
+
+## 2026-12-10 — Verifiable classifier evidence
+- Baseline 04ef90c preceded implementation. The active grouped classifier returns 0–1 confidence and source-specific quotes and explanations. Formatter IDs map retained summaries to URLs; the NVD reference resolves only to the description. Both reserved outcomes allow empty evidence and explanations.
+- Schema 6 persists final and per-group details. One budgeted citation repair can correct source attribution. Persistent invalid evidence survives in the final response with diagnostics and a degraded status. Confidence for matching reserved outcomes across groups is their minimum. No live model run.
+- Offline suite passed (152 tests), including quoted text associated with the wrong source, repaired and unrepaired references, both reserved outcomes, and scoring once.

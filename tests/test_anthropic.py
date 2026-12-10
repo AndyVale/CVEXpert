@@ -1,6 +1,7 @@
 """Native Anthropic compatibility, verified without external requests."""
 from dataclasses import replace
 import json
+from classifier_responses import classified
 import unittest
 from unittest.mock import patch
 
@@ -26,7 +27,7 @@ class AnthropicTests(unittest.TestCase):
                 'id': 'msg_test', 'type': 'message', 'role': 'assistant',
                 'model': 'claude-test', 'stop_reason': 'tool_use',
                 'content': [{'type': 'tool_use', 'id': 'tool_test', 'name': tool,
-                             'input': {'labels': ['XSS']}}],
+                             'input': classified(['XSS'], 'Browser script execution')}],
                 'usage': {'input_tokens': 10, 'output_tokens': 5},
             })
 
@@ -35,7 +36,7 @@ class AnthropicTests(unittest.TestCase):
                               base_url='https://anthropic.example.test',
                               http_client=client, max_retries=0, temperature=0.0)
         node = CVEClassifierNode(model, TEST_TAXONOMY, 12000)
-        self.assertEqual(node({'cve_id': 'CVE-2021-27103', 'rag': 'Browser script execution'})['cve_labels'], ['XSS'])
+        self.assertEqual(node({'cve_id': 'CVE-2021-27103', 'rag': 'Browser script execution', 'nvd_description': 'Browser script execution'})['cve_labels'], ['XSS'])
         self.assertEqual(len(requests), 1)
         self.assertEqual(requests[0].url.path, '/v1/messages')
         self.assertEqual(json.loads(requests[0].content)['temperature'], 0.0)
@@ -79,7 +80,7 @@ class AnthropicTests(unittest.TestCase):
             self.assertNotIn('temperature', body)
             tool = body['tools'][0]['name']
             result = ({'is_cve_related': True, 'summary': 'Browser script execution'}
-                      if len(requests) == 1 else {'labels': ['XSS']})
+                      if len(requests) == 1 else classified(['XSS'], 'Browser script execution'))
             return httpx.Response(200, json={
                 'id': 'msg_test', 'type': 'message', 'role': 'assistant',
                 'model': 'claude-test', 'stop_reason': 'tool_use',
@@ -102,7 +103,7 @@ class AnthropicTests(unittest.TestCase):
             })
             self.assertTrue(summary['summaries'])
             classification = pipeline.steps[6].func({
-                'cve_id': 'CVE-2021-27103', 'rag': 'Browser script execution',
+                'cve_id': 'CVE-2021-27103', 'rag': 'Browser script execution', 'nvd_description': 'Browser script execution',
             })
             self.assertEqual(classification['cve_labels'], ['XSS'])
         self.assertEqual(len(requests), 2)

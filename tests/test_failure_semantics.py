@@ -1,3 +1,4 @@
+from classifier_responses import classified
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -159,10 +160,10 @@ class ClassifierFailureTests(unittest.TestCase):
 
     def test_active_classifier_rejects_invalid_label_outputs(self):
         invalid_responses = {
-            "empty": {"labels": []},
-            "unknown": {"labels": ["UNKNOWN"]},
-            "duplicate": {"labels": ["XSS", "XSS"]},
-            "mixed_none": {"labels": ["no_matching_label", "XSS"]},
+            "empty": classified([]),
+            "unknown": classified(["UNKNOWN"]),
+            "duplicate": classified(["XSS", "XSS"]),
+            "mixed_none": classified(["no_matching_label", "XSS"]),
         }
 
         for case_name, response in invalid_responses.items():
@@ -172,7 +173,7 @@ class ClassifierFailureTests(unittest.TestCase):
                     node({"cve_id": "CVE-TEST-1", "rag": "Evidence"})
 
     def test_valid_none_is_a_successful_classification(self):
-        node = CVEClassifierNode(StubModel([{"labels": ["no_matching_label"]}]), TAXONOMY, 12000)
+        node = CVEClassifierNode(StubModel([classified(["no_matching_label"])]), TAXONOMY, 12000)
 
         state = node({"cve_id": "CVE-TEST-1", "rag": "Evidence"})
 

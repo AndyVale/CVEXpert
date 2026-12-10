@@ -25,16 +25,17 @@ def formatter(state: CVEClassifierState, *, report: bool = True) -> CVEClassifie
             safe_message="Required formatter input is missing or invalid",
         ) from error
 
-    if summaries:
-        ref_sections = []
-        tech_references = [summary for summary in summaries.values() if summary]
-        for i, x in enumerate(tech_references):
-            ref_sections.append(f"[Technical Insight from Reference {i+1}]\n{x}")
-        references_text = "\n\n".join(ref_sections)
-    else:
-        references_text = "No additional technical references provided."
+    reference_urls = {}
+    sections = []
+    for url, summary in summaries.items():
+        if summary:
+            ref = f"REF_{len(sections) + 1}"
+            reference_urls[ref] = url
+            sections.append(f"[{ref}]\n{summary}")
+    references_text = "\n\n".join(sections) or "No additional technical references provided."
 
     rag_text = f"""--- PRIMARY SOURCE: NVD DESCRIPTION ---
+[NVD]
 {nvd_desc}
 
 {state.get("cwe_context", "")}
@@ -49,4 +50,4 @@ def formatter(state: CVEClassifierState, *, report: bool = True) -> CVEClassifie
             len(summaries),
             len(rag_text),
         )
-    return {**state, "rag": rag_text}
+    return {**state, "rag": rag_text, "reference_urls": reference_urls}

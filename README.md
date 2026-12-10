@@ -76,9 +76,32 @@ This is a live workflow: it contacts NVD, downloads external pages, and invokes 
 
 Every run selects a new artifact name. Benchmark files use `logs/RUN_<number>_<UTC timestamp>_<UUID prefix>.json`; classification files use the analogous `logs/CLASSIFY_<UTC timestamp>_<UUID prefix>.json`. Existing artifacts, including historical `logs/RUN_0.json`, are never selected as a new run target. Checkpoints are written to a same-directory temporary file, flushed, synchronized, and atomically replaced. Classification artifacts omit expected labels and scores; benchmark artifacts retain each case's rationale and sources.
 
-Each current artifact (schema version 5) records a UUID, zero-based benchmark run number, UTC start/completion times, monotonic durations, pipeline structure, taxonomy and prompt/schema versions, Git revision/dirty state, direct dependency versions, and a secret-free configuration fingerprint. Each CVE includes safe request-attempt telemetry and aggregate request, retry, repair, token, pacing, and latency totals. Telemetry retains provider request IDs and selected rate-limit headers when available, but never prompts, responses, credentials, or raw exception messages.
+Each current artifact (schema version 6) records a UUID, zero-based benchmark run number, UTC start/completion times, monotonic durations, pipeline structure, taxonomy and prompt/schema versions, Git revision/dirty state, direct dependency versions, and a secret-free configuration fingerprint. Each CVE includes safe request-attempt telemetry and aggregate request, retry, repair, token, pacing, and latency totals. Telemetry retains provider request IDs and selected rate-limit headers when available, but never prompts, responses, credentials, or raw exception messages.
 
 Schema 4 adds `pipeline_metadata.max_chat_tokens_per_cve` and each CVE's `chat_budget`. The latter records `limit`, `operational_tokens`, `audit_tokens` (all chat attempts), `recovery_excluded_tokens`, `pending_attempt` (the 1-based CVE request index), `minimum_classification_tokens`, and `final_classification_tokens`. Disabled or uncomputed limits and estimates are `null`. `omitted_references` lists each affected source and its reason, together with required and available tokens for aggregate budget omissions. `omitted_reference_count` gives the number of skipped sources. Local chat budget errors also include `required_tokens` and `available_tokens` in `error`. Each request record identifies chat via `is_chat` and carries its `request_index`. The combined request audit still counts embeddings and chat. Historical artifacts retain their original schemas.
+
+### Verify a prediction
+
+In schema 6, open the CVE's `classifications` array. Each final label has a
+model-reported confidence from 0 to 1 and an `evidence` list. Each entry gives
+a verbatim `quote`, a `reference` and an `explanation` of how the quote supports
+the label. Look up `REF_1`, `REF_2`, etc. in `reference_urls`, then use the URL
+as the key in `summaries`. A quote from `NVD` is checked against `nvd_description`.
+CWE context informs classification but is outside the set of citable passages.
+
+Each positive label needs evidence. Both reserved outcomes allow empty evidence
+and explanations. A mismatched citation triggers one budgeted correction with
+the citable texts. If the second response has valid structure and labels but a
+citation still fails, the log keeps the last evidence and lists the problems
+in `evidence_errors`. The CVE is degraded and scored once. Transport, budget
+and malformed-output failures retain their regular handling. An empty error
+list verifies source attribution; a reviewer still needs to judge whether the
+explanation supports the label. Confidence is a model assessment.
+
+Group-level judgments remain in `classification_groups`. Final details follow the
+same most-specific selection as `classification_output`. If multiple groups
+contribute the same final reserved outcome, the final record uses the lowest
+reported confidence among those groups and collects their evidence.
 
 Each CVE entry records `stage_timings` for the live linear pipeline, including a stage that failed. Durations are wall-clock seconds and include service latency and request pacing; they are useful for locating slow stages but do not by themselves separate server time from waiting.
 

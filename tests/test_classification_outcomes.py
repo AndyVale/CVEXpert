@@ -1,3 +1,4 @@
+from classifier_responses import classified
 import unittest
 from test_classifier_taxonomy import RecordingModel, TAXONOMY, STATE, one_label_budget
 from Graph.Nodes.classifiers import CVEClassifierNode, _validate_labels
@@ -5,7 +6,7 @@ from Graph.errors import PipelineStageError
 
 class OutcomeTests(unittest.TestCase):
     def classify(self, labels):
-        return CVEClassifierNode(RecordingModel([{'labels': x} for x in labels]), TAXONOMY, one_label_budget())(STATE)
+        return CVEClassifierNode(RecordingModel([classified(x) for x in labels]), TAXONOMY, one_label_budget())(STATE)
 
     def test_uncertainty_and_positive(self):
         for middle, expected in [('not_enough_information', ['not_enough_information']), ('Child', ['Child'])]:
@@ -26,9 +27,9 @@ class OutcomeTests(unittest.TestCase):
                 _validate_labels(labels, allowed)
 
     def test_partial_failure(self):
-        node = CVEClassifierNode(RecordingModel([{'labels':['Child']}, RuntimeError('failed')]), TAXONOMY, one_label_budget())
+        node = CVEClassifierNode(RecordingModel([classified(['Child']), RuntimeError('failed')]), TAXONOMY, one_label_budget())
         # First group cannot select Child; use its actual candidate.
-        node.model.responses[0] = {'labels':['Parent']}
+        node.model.responses[0] = classified(['Parent'])
         with self.assertRaises(PipelineStageError) as caught:
             node(STATE)
         self.assertFalse(caught.exception.partial_state['classification_assessment_complete'])

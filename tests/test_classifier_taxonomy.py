@@ -1,3 +1,4 @@
+from classifier_responses import classified
 import unittest
 from pathlib import Path
 
@@ -35,7 +36,7 @@ TAXONOMY = Taxonomy(
     fingerprint="test",
     source_path=Path("/tmp/taxonomy.json"),
 )
-STATE = {"cve_id": "CVE-2024-0001", "rag": "Technical CVE evidence"}
+STATE = {"cve_id": "CVE-2024-0001", "rag": "Technical CVE evidence", "nvd_description": "Technical CVE evidence"}
 
 
 def one_label_budget() -> int:
@@ -49,7 +50,7 @@ def one_label_budget() -> int:
 class TaxonomyClassifierTests(unittest.TestCase):
     def test_groups_fit_budget_and_prune_ancestor_across_calls(self):
         model = RecordingModel(
-            [{"labels": ["Parent"]}, {"labels": ["Child"]}, {"labels": ["no_matching_label"]}]
+            [classified(["Parent"]), classified(["Child"]), classified(["no_matching_label"])]
         )
         node = CVEClassifierNode(model, TAXONOMY, one_label_budget())
         groups = node._groups(STATE["cve_id"], STATE["rag"])
@@ -68,7 +69,7 @@ class TaxonomyClassifierTests(unittest.TestCase):
         self.assertEqual(len(model.prompts), 3)
         self.assertIn("Parent (Parent family)", model.prompts[1])
         self.assertEqual(
-            model.schemas[1]["properties"]["labels"]["items"]["enum"],
+            model.schemas[1]["properties"]["classifications"]["items"]["properties"]["label"]["enum"],
             ["Child", "no_matching_label", "not_enough_information"],
         )
 
@@ -82,7 +83,7 @@ class TaxonomyClassifierTests(unittest.TestCase):
         ]
         for mixed, corrected, explains_no_match, explains_uncertainty in cases:
             with self.subTest(mixed=mixed):
-                model = RecordingModel([{"labels": mixed}, {"labels": corrected}])
+                model = RecordingModel([classified(mixed), classified(corrected)])
                 result = CVEClassifierNode(model, TAXONOMY, 12000)(STATE)
                 self.assertEqual(result["cve_labels"], corrected)
                 problem = model.prompts[1].split("VALIDATION PROBLEM:\n")[1].split("\n\n")[0]
@@ -93,13 +94,13 @@ class TaxonomyClassifierTests(unittest.TestCase):
                 self.assertIn("return only matching labels", problem)
 
     def test_all_groups_none_yields_one_none(self):
-        model = RecordingModel([{"labels": ["no_matching_label"]}] * 3)
+        model = RecordingModel([classified(["no_matching_label"])] * 3)
         node = CVEClassifierNode(model, TAXONOMY, one_label_budget())
 
         self.assertEqual(node(STATE)["cve_labels"], ["no_matching_label"])
 
     def test_group_failure_is_terminal(self):
-        model = RecordingModel([{"labels": ["no_matching_label"]}, RuntimeError("failed")])
+        model = RecordingModel([classified(["no_matching_label"]), RuntimeError("failed")])
         node = CVEClassifierNode(model, TAXONOMY, one_label_budget())
 
         with self.assertRaises(PipelineStageError) as raised:
