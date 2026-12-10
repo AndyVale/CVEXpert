@@ -76,6 +76,7 @@ def make_runtime_config():
             check_embedding_ctx_length=False,
         ),
         nvd=SimpleNamespace(
+            include_cwe=True,
             base_url="https://nvd.example.test/cves/2.0?key=hidden",
             timeout_seconds=20.0,
             request_delay_seconds=6.1,

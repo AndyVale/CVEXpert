@@ -77,7 +77,9 @@ def __nvd_resource_reorder(
     return ordered, warnings
 
 
-def _parse_nvd_response(data: Any, cve_id: str) -> tuple[str, list[str], list[dict[str, str]]]:
+def _parse_nvd_response(
+    data: Any, cve_id: str, *, include_cwe: bool
+) -> tuple[str, list[str], list[dict[str, str]], dict]:
     if not isinstance(data, dict):
         raise TypeError("NVD response must be an object")
     vulnerabilities = data.get("vulnerabilities")
@@ -110,7 +112,8 @@ def _parse_nvd_response(data: Any, cve_id: str) -> tuple[str, list[str], list[di
     if not isinstance(references, list):
         raise TypeError("NVD references must be an array")
     urls, warnings = __nvd_resource_reorder(references)
-    return english[0], urls, warnings
+    cwe = recorded_cwe_context(record.get("weaknesses", [])) if include_cwe else {}
+    return english[0], urls, warnings, cwe
 
 
 def nvd_caller(
@@ -123,6 +126,7 @@ def nvd_caller(
     retry_policy: RetryPolicy | None = None,
     session: requests.Session | None = None,
     api_key: str | None = None,
+    include_cwe: bool = True,
 ) -> CVEClassifierState:
     """
     Retrieves official CVE information from the National Vulnerability Database (NVD) API.
@@ -165,10 +169,9 @@ def nvd_caller(
 
         with request_scope(stage="nvd", operation="lookup", source=cve_id):
             resp = execute_with_retry(fetch, policy=policy, pacer=request_pacer)
-        data = resp.json()
-        description, reranked_refs, parsing_warnings = _parse_nvd_response(data, cve_id)
-        record = next(e["cve"] for e in data["vulnerabilities"] if e.get("cve", {}).get("id") == cve_id)
-        cwe = recorded_cwe_context(record.get("weaknesses", []))
+        description, reranked_refs, parsing_warnings, cwe = _parse_nvd_response(
+            resp.json(), cve_id, include_cwe=include_cwe
+        )
         warnings.extend(parsing_warnings)
         LOGGER.debug(
             "NVD retrieval completed for %s: references=%s description_chars=%s",
@@ -180,7 +183,6 @@ def nvd_caller(
         return {
             **state,
             "nvd_description": description,
-            **cwe,
             **cwe,
             "nvd_url_references": reranked_refs,
             "pipeline_warnings": warnings,

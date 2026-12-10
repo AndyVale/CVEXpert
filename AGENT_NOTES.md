@@ -737,3 +737,16 @@ When resuming work:
 
 ## 2026-12-08 — Summarizer CWE context
 - Reproduced duplicate recorded CWE text in each reference prompt. Compose NVD and CWE context once and use the same builder for truncation and invocation. Prompt version cve-aware-v3. The two-source regression failed before the fix and all 145 offline tests pass after it.
+
+## 2026-12-09 — Hybrid launcher budgets
+- Updated the local VS Code comparison and README to 5k and 25k per CVE. Verified both profiles' distinct terminal titles, masked credential references and ordered 50 benchmark IDs offline. Hybrid classification requires 16,828 estimated tokens even with empty evidence for the first ID under the local settings; the 5k profile exercises preflight rejection. No live run.
+
+## 2026-12-09 — Technical chat failures and operational tokens
+- Schema 5 releases failed HTTP 4xx/5xx and transport attempts from the chat budget immediately, including before retries and key switches. Keep their estimates in the audit and retain request/time limits. Model output validation and repair remain chargeable. Pending recovery no longer subtracts the same attempt twice.
+- Verified 146 offline tests, including 503 and timeout followed by success within 25k, key rotation, and repeated terminal failure. No live benchmark.
+
+## 2026-12-09 — Hybrid comparison after technical-error accounting change
+- Replaced the 5k/25k launcher comparison with 20k/25k/50k. In the 50-case Gemini 3.1 reference run ending 2a1df346, historical summary charges plus the final classifier reservation exceeded these caps for 11, 3 and 0 cases respectively. Verified separate terminal names, masked prompts and benchmark arguments offline.
+
+## 2026-12-09 — Optional NVD weakness context
+- The CLI flag --no-cwe skips NVD weakness extraction and local CWE catalogue lookup. Run metadata includes include_nvd_cwe. Only the hybrid 50k launch profile passes the flag; the 20k and 25k profiles retain CWE context. Verified launcher arguments against the 50-case fixture and all 147 offline tests. No live requests.

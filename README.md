@@ -76,7 +76,7 @@ This is a live workflow: it contacts NVD, downloads external pages, and invokes 
 
 Every run selects a new artifact name. Benchmark files use `logs/RUN_<number>_<UTC timestamp>_<UUID prefix>.json`; classification files use the analogous `logs/CLASSIFY_<UTC timestamp>_<UUID prefix>.json`. Existing artifacts, including historical `logs/RUN_0.json`, are never selected as a new run target. Checkpoints are written to a same-directory temporary file, flushed, synchronized, and atomically replaced. Classification artifacts omit expected labels and scores; benchmark artifacts retain each case's rationale and sources.
 
-Each current artifact (schema version 4) records a UUID, zero-based benchmark run number, UTC start/completion times, monotonic durations, pipeline structure, taxonomy and prompt/schema versions, Git revision/dirty state, direct dependency versions, and a secret-free configuration fingerprint. Each CVE includes safe request-attempt telemetry and aggregate request, retry, repair, token, pacing, and latency totals. Telemetry retains provider request IDs and selected rate-limit headers when available, but never prompts, responses, credentials, or raw exception messages.
+Each current artifact (schema version 5) records a UUID, zero-based benchmark run number, UTC start/completion times, monotonic durations, pipeline structure, taxonomy and prompt/schema versions, Git revision/dirty state, direct dependency versions, and a secret-free configuration fingerprint. Each CVE includes safe request-attempt telemetry and aggregate request, retry, repair, token, pacing, and latency totals. Telemetry retains provider request IDs and selected rate-limit headers when available, but never prompts, responses, credentials, or raw exception messages.
 
 Schema 4 adds `pipeline_metadata.max_chat_tokens_per_cve` and each CVE's `chat_budget`. The latter records `limit`, `operational_tokens`, `audit_tokens` (all chat attempts), `recovery_excluded_tokens`, `pending_attempt` (the 1-based CVE request index), `minimum_classification_tokens`, and `final_classification_tokens`. Disabled or uncomputed limits and estimates are `null`. `omitted_references` lists each affected source and its reason, together with required and available tokens for aggregate budget omissions. `omitted_reference_count` gives the number of skipped sources. Local chat budget errors also include `required_tokens` and `available_tokens` in `error`. Each request record identifies chat via `is_chat` and carries its `request_index`. The combined request audit still counts embeddings and chat. Historical artifacts retain their original schemas.
 
@@ -182,14 +182,16 @@ A second terminal failure closes the entry as `error`. Local budget failures
 remain terminal, and individual reference warnings retain their usual handling.
 
 The CVE timer pauses in the pending queue while the run timer continues.
-Request counts and the token audit remain cumulative. Key rotation shares one
-budget. On pending recovery, the failed chat attempt that triggered the deferral
-is removed once from operational usage. Earlier attempts, including completed
-groups repeated on recovery, remain charged. For example, 4,000 summary tokens,
-a completed 3,000-token group and a failed 2,000-token attempt leave 9,000 tokens
-in the audit and 7,000 charged at the start of recovery. The entry records the
-first error, attempt index, excluded tokens and starting operational usage in
-`recovery_audit`. Benchmark metrics use each final evaluable prediction once.
+Request counts and the token audit remain cumulative. In schema 5 a chat HTTP
+4xx/5xx or transport failure immediately releases that attempt's token estimate
+from the operational budget, including before a retry or key switch. The request
+audit retains the estimate and its `excluded_chat_tokens`. The chat budget
+reports their sum as `technical_failure_excluded_tokens`. This is an accounting
+estimate; a timeout alone cannot establish what the provider billed. Model
+responses, including invalid structured output, and their repair calls still
+count. Pending recovery records the opening balance and cumulative exclusions
+in `recovery_audit`; it does not release the same estimate again.
+Benchmark metrics use each final evaluable prediction once.
 
 ### VS Code hybrid budget comparison
 
@@ -208,7 +210,7 @@ fixture = Path("fixtures/hybrid/expected-classification.json")
 ids = [case["cve_id"] for case in json.loads(fixture.read_text())["cases"]]
 profiles = []
 inputs = []
-for limit in (50000, 100000, 200000):
+for limit in (20000, 25000, 50000):
     size = f"{limit // 1000}k"
     name = f"Hybrid Gemini {size}"
     input_id = f"geminiApiKeys{size}"
@@ -228,10 +230,11 @@ for limit in (50000, 100000, 200000):
         "console": "integratedTerminal",
         "consoleTitle": name,
         "env": {"API_KEYS": "${input:" + input_id + "}"},
-        "args": ["--benchmark", "--max-chat-tokens-per-cve", str(limit), *ids],
+        "args": ["--benchmark", "--max-chat-tokens-per-cve", str(limit),
+                 *(["--no-cwe"] if limit == 50000 else []), *ids],
     })
 names = [profile["name"] for profile in profiles]
-compound = "Hybrid Gemini 50k / 100k / 200k"
+compound = "Hybrid Gemini 20k / 25k / 50k"
 launch["configurations"] = [
     item for item in launch.get("configurations", []) if item["name"] not in names
 ] + profiles
@@ -248,10 +251,11 @@ PY
 ```
 
 With the Python Debugger extension installed and the local TOML selecting the
-hybrid fixture pair, choose **Hybrid Gemini 50k / 100k / 200k** in Run and Debug.
-VS Code prompts separately for each run with a masked input labeled 50k, 100k or
-200k. Enter one Gemini chat key or a comma-separated list in rotation order.
+hybrid fixture pair, choose **Hybrid Gemini 20k / 25k / 50k** in Run and Debug.
+VS Code prompts separately for each run with a masked input labeled 20k, 25k or 50k. Enter one Gemini chat key or a comma-separated list in rotation order.
 All three runs use the embedding key from the local TOML. Each run opens a
 named integrated terminal and writes its own artifact with its effective budget.
 The ordinary local TOML setting remains 40,000. Pacing is per process. The three runs can share provider
 quotas, which can affect retries, recovery, and elapsed time.
+
+Use `--no-cwe` in either CLI mode to omit structured NVD weakness associations and local CWE definitions from summarization and classification. The 50k VS Code profile uses this flag. The 20k and 25k profiles include CWE evidence. Run metadata records the setting as `include_nvd_cwe`.

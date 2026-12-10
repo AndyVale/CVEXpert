@@ -312,6 +312,7 @@ def _run_cases(
         "completed_at": None,
         "pipeline_structure": pipeline_names,
         "models": runtime_config.model_metadata,
+        "include_nvd_cwe": runtime_config.nvd.include_cwe,
         "taxonomy_name": taxonomy.name,
         "taxonomy_file": str(taxonomy.source_path),
         "taxonomy_sha256": taxonomy.fingerprint,
@@ -332,7 +333,7 @@ def _run_cases(
     if benchmark is not None:
         metadata["run_number"] = run_number
         metadata["expected_classification_file"] = str(benchmark.source_path)
-    log = {"schema_version": 4, "pipeline_metadata": metadata, "cves": {}}
+    log = {"schema_version": 5, "pipeline_metadata": metadata, "cves": {}}
     if benchmark is not None:
         log["aggregated_scores"] = {}
 
@@ -368,7 +369,7 @@ def _run_cases(
             recovery_audit = {
                 **log["cves"][cve_id]["error"],
                 "pending_attempt": chat_budget.pending_attempt,
-                "excluded_chat_tokens": chat_budget.excluded,
+                "technical_failure_excluded_tokens": chat_budget.excluded,
                 "starting_operational_chat_tokens": chat_budget.used,
             }
         else:
@@ -761,6 +762,7 @@ def build_pipeline(runtime_config: RuntimeConfig, taxonomy: Taxonomy):
         ),
         session=nvd_session,
         api_key=runtime_config.nvd.api_key,
+        include_cwe=runtime_config.nvd.include_cwe,
         request_pacer=MinimumIntervalPacer(
             runtime_config.nvd.request_delay_seconds
         ),
@@ -820,6 +822,7 @@ def main(
     verbose: bool = False,
     benchmark: bool = False,
     cve_ids: Sequence[str] = (),
+    include_cwe: bool = True,
     max_chat_tokens_per_cve: int | None = None,
 ):
     """Build one live pipeline for the requested CVEs, optionally with scoring."""
@@ -832,6 +835,8 @@ def main(
 
     configure_console(verbose=verbose)
     runtime_config = validate_runtime_config()
+    if not include_cwe:
+        runtime_config = replace(runtime_config, nvd=replace(runtime_config.nvd, include_cwe=False))
     if max_chat_tokens_per_cve is not None:
         runtime_config = replace(
             runtime_config,
@@ -917,6 +922,10 @@ def cli(argv: Sequence[str] | None = None) -> int:
         type=int,
         help="override the per-CVE chat token limit for this run",
     )
+    parser.add_argument(
+        "--no-cwe", dest="include_cwe", action="store_false",
+        help="omit NVD weakness associations and their catalogue definitions from model inputs",
+    )
     args = parser.parse_args(argv)
     if args.max_chat_tokens_per_cve is not None:
         try:
@@ -932,6 +941,7 @@ def cli(argv: Sequence[str] | None = None) -> int:
             verbose=args.verbose,
             benchmark=args.benchmark,
             cve_ids=args.cve_ids,
+            include_cwe=args.include_cwe,
             max_chat_tokens_per_cve=args.max_chat_tokens_per_cve,
         )
     except KeyboardInterrupt:

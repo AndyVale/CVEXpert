@@ -67,6 +67,7 @@ class NvdSettings:
     api_key: str | None = field(default=None, repr=False)
     max_attempts: int = 3
     connect_timeout_seconds: float = 5.0
+    include_cwe: bool = True
 
 
 @dataclass(frozen=True)

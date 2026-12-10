@@ -203,6 +203,67 @@ def execute_with_retry(
         started = clock()
         try:
             result = operation()
+        except Exception as error:
+            category, retryable = classify_error(error)
+            retry_after = _retry_after_seconds(error)
+            rotate = keys is not None and credential_failure(error) and switches < len(keys.keys) - 1
+            will_retry = rotate or (retryable and ordinary_attempt < policy.max_attempts)
+            if retry_after is not None and retry_after > policy.max_retry_after_seconds:
+                will_retry = False
+                category = "retry_after_exceeds_limit"
+            delay = 0.0
+            if will_retry:
+                exponential_cap = min(
+                    policy.max_backoff_seconds,
+                    policy.initial_backoff_seconds * (2 ** (ordinary_attempt - 1)),
+                )
+                delay = random_uniform(0.0, exponential_cap)
+                if retry_after is not None:
+                    delay = max(delay, retry_after)
+                if context is not None and delay >= context.remaining_seconds():
+                    will_retry = False
+                    delay = 0.0
+                    category = "retry_delay_exceeds_deadline"
+            request_id, status, rate_limits = _response_metadata(error)
+            if context is not None:
+                http_status = _status_code(error)
+                technical_failure = retryable or (http_status is not None and 400 <= http_status < 600)
+                excluded = estimated_total if is_chat and technical_failure else 0
+                context.chat_budget.exclude_failed_attempt(excluded)
+                request_index = context.add_record(
+                    {
+                        **scope,
+                        "is_chat": is_chat,
+                        "excluded_chat_tokens": excluded,
+                        "attempt": attempt,
+                        "started_at": started_at,
+                        "completed_at": utc_now(),
+                        "latency_seconds": round(clock() - started, 3),
+                        "pacing_seconds": round(pacing_seconds, 3),
+                        "retry_delay_seconds": round(delay, 3),
+                        "status": "retrying" if will_retry else "error",
+                        "result_category": category,
+                        "error_category": category,
+                        "http_status": status,
+                        "provider_request_id": request_id,
+                        "input_tokens": estimated_input_tokens,
+                        "output_tokens": estimated_output_tokens,
+                        "total_tokens": estimated_total,
+                        "token_usage_source": "estimate" if estimated_total else "unavailable",
+                        "rate_limits": rate_limits,
+                    }
+                )
+                if is_chat and not will_retry:
+                    context.terminal_chat_error = (error, request_index)
+            if not will_retry:
+                raise
+            if rotate:
+                keys.index = (keys.index + 1) % len(keys.keys)
+                switches += 1
+            else:
+                ordinary_attempt += 1
+            sleep(delay)
+        else:
             provider_usage = usage(result) if usage is not None else None
             if provider_usage is None:
                 input_tokens = estimated_input_tokens
@@ -240,58 +301,3 @@ def execute_with_retry(
                     }
                 )
             return result
-        except Exception as error:
-            category, retryable = classify_error(error)
-            retry_after = _retry_after_seconds(error)
-            rotate = keys is not None and credential_failure(error) and switches < len(keys.keys) - 1
-            will_retry = rotate or (retryable and ordinary_attempt < policy.max_attempts)
-            if retry_after is not None and retry_after > policy.max_retry_after_seconds:
-                will_retry = False
-                category = "retry_after_exceeds_limit"
-            delay = 0.0
-            if will_retry:
-                exponential_cap = min(
-                    policy.max_backoff_seconds,
-                    policy.initial_backoff_seconds * (2 ** (ordinary_attempt - 1)),
-                )
-                delay = random_uniform(0.0, exponential_cap)
-                if retry_after is not None:
-                    delay = max(delay, retry_after)
-                if context is not None and delay >= context.remaining_seconds():
-                    will_retry = False
-                    delay = 0.0
-                    category = "retry_delay_exceeds_deadline"
-            request_id, status, rate_limits = _response_metadata(error)
-            if context is not None:
-                request_index = context.add_record(
-                    {
-                        **scope,
-                        "is_chat": is_chat,
-                        "attempt": attempt,
-                        "started_at": started_at,
-                        "completed_at": utc_now(),
-                        "latency_seconds": round(clock() - started, 3),
-                        "pacing_seconds": round(pacing_seconds, 3),
-                        "retry_delay_seconds": round(delay, 3),
-                        "status": "retrying" if will_retry else "error",
-                        "result_category": category,
-                        "error_category": category,
-                        "http_status": status,
-                        "provider_request_id": request_id,
-                        "input_tokens": estimated_input_tokens,
-                        "output_tokens": estimated_output_tokens,
-                        "total_tokens": estimated_total,
-                        "token_usage_source": "estimate" if estimated_total else "unavailable",
-                        "rate_limits": rate_limits,
-                    }
-                )
-                if is_chat and not will_retry:
-                    context.terminal_chat_error = (error, request_index)
-            if not will_retry:
-                raise
-            if rotate:
-                keys.index = (keys.index + 1) % len(keys.keys)
-                switches += 1
-            else:
-                ordinary_attempt += 1
-            sleep(delay)

@@ -187,7 +187,7 @@ class ChatBudgetTests(unittest.TestCase):
         summaries, labels = Chat(response, response), Chat(SUCCESS)
         summarizer, classifier = stages(summaries, labels)
         chunks = {f"ref-{i}": ["same amount of text"] for i in range(1, 4)}
-        prompt = summarizer._get_prompt("same amount of text", CVE, "NVD evidence\n\nCWE evidence\n\nCWE evidence")
+        prompt = summarizer._get_prompt("same amount of text", CVE, "NVD evidence\n\nCWE evidence")
         summary_call = estimated_structured_input_tokens(prompt, summarizer.json_schema) + 100
         projected = classifier.estimated_cost(formatter({
             **EVIDENCE, "summaries": {"ref-1": SUMMARY["summary"], "ref-2": "x" * 250},
@@ -234,15 +234,30 @@ class ChatBudgetTests(unittest.TestCase):
                         execute_with_retry(self.fail, policy=NO_RETRY, chat_reserve=0,
                                            estimated_input_tokens=1)
 
-    def test_summary_retry_after_key_rotation_cannot_spend_reserve(self):
-        model = Chat(unavailable(429))
+    def test_transient_failure_allows_retry_within_one_attempt_budget(self):
+        for error in (unavailable(503), TimeoutError()):
+            with self.subTest(error=type(error).__name__):
+                caps = BudgetCaps(2, 60)
+                context = ExecutionContext.create(CVE, caps, RunBudget.create(caps), max_chat_tokens=25000)
+                model = Chat(error, SUCCESS)
+                with bind_execution_context(context):
+                    execute_with_retry(lambda: model.invoke("prompt"), estimated_input_tokens=17274,
+                                       chat_reserve=0, policy=RetryPolicy(max_attempts=2),
+                                       sleep=lambda _: None)
+                self.assertEqual(context.chat_budget.used, 17274)
+                self.assertEqual(context.chat_budget.excluded, 17274)
+                self.assertEqual(context.aggregate()["total_tokens"], 34548)
+                self.assertEqual(context.cve_counter.requests, 2)
+
+    def test_quota_error_releases_budget_before_key_rotation(self):
+        model = Chat(unavailable(429), SUMMARY)
         labels = Chat(SUCCESS)
         keys = GeminiKeys(("first", "second"))
         summarizer, classifier = stages(model, labels, retry_policy=RetryPolicy(
             max_attempts=1, initial_backoff_seconds=0, gemini_keys=keys,
         ))
         state = {**EVIDENCE, "nvd_filtered_chunks": {"ref": ["text"]}}
-        prompt = summarizer._get_prompt("text", CVE, "NVD evidence\n\nCWE evidence\n\nCWE evidence")
+        prompt = summarizer._get_prompt("text", CVE, "NVD evidence\n\nCWE evidence")
         limit = (estimated_structured_input_tokens(prompt, summarizer.json_schema)
                  + summarizer.max_output_tokens + classifier.estimated_cost(
                      formatter({**state, "summaries": {"ref": "x" * 250}})
@@ -251,12 +266,14 @@ class ChatBudgetTests(unittest.TestCase):
         context = ExecutionContext.create(CVE, caps, RunBudget.create(caps), max_chat_tokens=limit)
         with bind_execution_context(context):
             result = classifier(formatter(summarizer(state)))
+        self.assertEqual(len(model.prompts), 2)
         self.assertEqual(keys.current(), "second")
-        self.assertEqual(len(model.prompts), 1)
         self.assertEqual(result["cve_labels"], ["XSS"])
-        self.assertEqual(context.chat_budget.snapshot()["omitted_reference_count"], 1)
-        self.assertEqual([record["status"] for record in context.records], ["retrying", "success"])
-        self.assertEqual(context.chat_budget.used, context.aggregate()["total_tokens"])
+        self.assertEqual(context.chat_budget.snapshot()["omitted_reference_count"], 0)
+        self.assertEqual([r["status"] for r in context.records], ["retrying", "success", "success"])
+        failed = context.records[0]
+        self.assertEqual(failed["excluded_chat_tokens"], failed["total_tokens"])
+        self.assertEqual(context.chat_budget.used, context.aggregate()["total_tokens"] - failed["total_tokens"])
 
     def test_summary_repair_is_budgeted_and_audited(self):
         for can_repair in (False, True):
@@ -265,7 +282,7 @@ class ChatBudgetTests(unittest.TestCase):
                 labels = Chat(SUCCESS)
                 summarizer, classifier = stages(model, labels)
                 state = {**EVIDENCE, "nvd_filtered_chunks": {"ref": ["text"]}}
-                prompt = summarizer._get_prompt("text", CVE, "NVD evidence\n\nCWE evidence\n\nCWE evidence")
+                prompt = summarizer._get_prompt("text", CVE, "NVD evidence\n\nCWE evidence")
                 summary_cost = (estimated_structured_input_tokens(prompt, summarizer.json_schema)
                                 + summarizer.max_output_tokens)
                 projected = classifier.estimated_cost(formatter({**state, "summaries": {"ref": "x" * 250}}))
@@ -297,7 +314,7 @@ class ChatBudgetTests(unittest.TestCase):
         self.assertIsNone(context.chat_budget.minimum_classification)
         self.assertIsNone(context.chat_budget.final_classification)
 
-    def test_recovery_excludes_only_pending_attempt_and_counts_repeated_groups(self):
+    def test_recovery_does_not_refund_technical_failure_twice(self):
         for fail_again in (False, True):
             with self.subTest(fail_again=fail_again), TemporaryDirectory() as folder:
                 def summarize(state):
@@ -329,8 +346,9 @@ class ChatBudgetTests(unittest.TestCase):
                 first, final = checkpoints[:2]
                 self.assertEqual(first["status"], "pending")
                 self.assertEqual(first["chat_budget"]["pending_attempt"], 3)
-                self.assertEqual(final["recovery_audit"]["excluded_chat_tokens"], 2000)
-                self.assertEqual(final["chat_budget"]["operational_tokens"], 12000)
+                self.assertEqual(final["recovery_audit"]["technical_failure_excluded_tokens"], 2000)
+                self.assertEqual(first["chat_budget"]["operational_tokens"], 7000)
+                self.assertEqual(final["chat_budget"]["operational_tokens"], 10000 if fail_again else 12000)
                 self.assertEqual(final["chat_budget"]["audit_tokens"], 14000)
                 self.assertEqual(final["request_audit_summary"]["total_tokens"], 14000)
                 self.assertEqual(final["status"], "error" if fail_again else "success")

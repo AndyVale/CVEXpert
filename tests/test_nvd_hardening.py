@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from Graph.errors import PipelineStageError
 from Graph.Nodes.nvd import nvd_caller
@@ -68,6 +68,23 @@ class NvdHardeningTests(unittest.TestCase):
             headers={"apiKey": "nvd-secret"},
             timeout=(5, 20),
         )
+
+    def test_disabled_cwe_skips_catalogue_and_keeps_other_nvd_evidence(self):
+        cve = "CVE-2024-0001"
+        session = Mock()
+        session.get.return_value = response({"vulnerabilities": [{"cve": {
+            "id": cve, "descriptions": [{"lang": "en", "value": "NVD evidence"}],
+            "references": [{"url": "https://example.test/advisory"}],
+            "weaknesses": [{"description": [{"value": "CWE-79"}]}],
+        }}]})
+        kwargs = dict(base_url="https://nvd.example.test", timeout_seconds=5,
+                      request_pacer=lambda: 0.0, session=session)
+        enabled = nvd_caller({"cve_id": cve}, **kwargs)
+        self.assertIn("CWE-79", enabled["cwe_context"])
+        with patch("Graph.Nodes.nvd.recorded_cwe_context") as extract:
+            disabled = nvd_caller({"cve_id": cve}, include_cwe=False, **kwargs)
+        extract.assert_not_called()
+        self.assertEqual(disabled, {k: v for k, v in enabled.items() if not k.startswith("cwe_")})
 
     def test_non_english_or_mismatched_response_is_terminal(self):
         payloads = [

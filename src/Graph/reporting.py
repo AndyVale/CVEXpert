@@ -280,6 +280,7 @@ def render_runtime_config(
             str(runtime_config.embedding.check_embedding_ctx_length),
         ),
         ("nvd", "endpoint", sanitize_url(runtime_config.nvd.base_url)),
+        ("nvd", "include CWE", str(runtime_config.nvd.include_cwe)),
         ("nvd", "timeout (s)", str(runtime_config.nvd.timeout_seconds)),
         (
             "nvd",

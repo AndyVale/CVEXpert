@@ -47,6 +47,10 @@ class ChatBudget:
     final_classification: int | None = None
     omitted_references: list[dict[str, Any]] = field(default_factory=list)
 
+    def exclude_failed_attempt(self, estimate: int) -> None:
+        self.used -= estimate
+        self.excluded += estimate
+
     def check(self, required: int) -> None:
         if self.limit is not None:
             available = max(0, self.limit - self.used)
@@ -57,7 +61,7 @@ class ChatBudget:
         return {
             "limit": self.limit,
             "operational_tokens": self.used,
-            "recovery_excluded_tokens": self.excluded,
+            "technical_failure_excluded_tokens": self.excluded,
             "audit_tokens": self.used + self.excluded,
             "pending_attempt": self.pending_attempt,
             "minimum_classification_tokens": self.minimum_classification,
@@ -214,11 +218,6 @@ class ExecutionContext:
 
     def resume_pending(self) -> None:
         self.cve_counter.resume()
-        index = self.chat_budget.pending_attempt
-        if index is not None and not self.chat_budget.excluded:
-            excluded = self.records[index - 1]["total_tokens"]
-            self.chat_budget.excluded = excluded
-            self.chat_budget.used -= excluded
         self.terminal_chat_error = None
 
     def budget_snapshot(self) -> dict[str, Any]:

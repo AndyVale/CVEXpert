@@ -478,7 +478,7 @@ class RunnerTests(unittest.TestCase):
         )
         self.assertEqual(log["aggregated_scores"]["f1"], 1.0)
         self.assertEqual(log["aggregated_scores"]["accuracy"], 1.0)
-        self.assertEqual(log["schema_version"], 4)
+        self.assertEqual(log["schema_version"], 5)
         UUID(log["pipeline_metadata"]["run_id"])
         self.assertEqual(log["pipeline_metadata"]["run_number"], 0)
         self.assertNotIn("RUN_N", log["pipeline_metadata"])
@@ -909,10 +909,10 @@ class RunnerTests(unittest.TestCase):
 
     def test_cli_passes_verbose_flag_to_main(self):
         with patch.object(CVE_expert_seq, "main") as main:
-            exit_code = CVE_expert_seq.cli(["--verbose", "--benchmark", "CVE-2024-0001"])
+            exit_code = CVE_expert_seq.cli(["--verbose", "--benchmark", "--no-cwe", "CVE-2024-0001"])
 
         self.assertEqual(exit_code, 0)
-        main.assert_called_once_with(verbose=True, benchmark=True, cve_ids=["CVE-2024-0001"], max_chat_tokens_per_cve=None)
+        main.assert_called_once_with(verbose=True, benchmark=True, cve_ids=["CVE-2024-0001"], max_chat_tokens_per_cve=None, include_cwe=False)
 
     def test_cli_passes_explicit_cve_ids_to_classification_mode(self):
         with patch.object(CVE_expert_seq, "main") as main:
@@ -923,6 +923,7 @@ class RunnerTests(unittest.TestCase):
             benchmark=False,
             cve_ids=["CVE-2024-0001", "CVE-2024-0002"],
             max_chat_tokens_per_cve=None,
+            include_cwe=True,
         )
 
     def test_cli_requires_cve_ids_with_or_without_benchmark(self):
