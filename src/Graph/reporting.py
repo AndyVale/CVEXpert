@@ -399,7 +399,7 @@ def render_benchmark_results(
 ) -> str:
     """Render per-CVE label comparisons, scores, and aggregate coverage."""
 
-    score_names = ("accuracy", "precision", "recall", "f1")
+    score_names = ("accuracy", "precision", "recall", "f1", "precision_weighted", "recall_weighted", "f1_weighted")
     rows: list[tuple[str, ...]] = []
     for cve_id, entry in cves.items():
         individual_scores = entry.get("individual_scores", {})
@@ -433,25 +433,26 @@ def render_benchmark_results(
             "Expected labels",
             "Predicted labels",
             "Accuracy",
-            "Precision",
-            "Recall",
-            "F1",
+            "P micro", "R micro", "F1 micro",
+            "P weighted", "R weighted", "F1 weighted",
         ),
         rows,
-        (20, 14, 32, 32, 8, 9, 6, 5),
+        (20, 14, 32, 32, 8, 8, 8, 8, 10, 10, 11),
     )
     complete = "yes" if aggregate_scores.get("complete") is True else "no"
     coverage = (
         "Coverage: "
         f"successful={aggregate_scores.get('successful', 0)} "
+        f"partial={aggregate_scores.get('partial', 0)} "
         f"degraded={aggregate_scores.get('degraded', 0)} "
         f"failed={aggregate_scores.get('failed', 0)} "
+        f"classifications_completed={aggregate_scores.get('classifications_completed', 0)} "
         f"scored={scored}/{total} complete={complete}"
     )
     return "\n".join(
         [
             "Benchmark results",
-            "Accuracy is exact label-set match; precision, recall, and F1 are micro averaged.",
+            "Accuracy measures exact label-set matches. Weighted metrics use expected-label support.",
             table,
             coverage,
         ]

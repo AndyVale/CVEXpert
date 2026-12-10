@@ -40,6 +40,7 @@ class CVEClassifierState(TypedDict, total=False):
     reference_urls: dict[str, str]
     classifications: list[dict]
     classification_groups: list[dict]
+    classification_partial: bool
     classification_assessment_complete: bool
     cve_labels: list[str]
     labels_motivation: dict[str, str]

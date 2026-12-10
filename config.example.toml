@@ -80,6 +80,8 @@ taxonomy_file = "fixtures/hybrid/taxonomy.json"
 expected_classification_file = "fixtures/hybrid/expected-classification.json"
 
 [classification]
+first_retry_seconds = 30.0
+second_retry_seconds = 60.0
 # Approximate maximum input tokens for each classifier model call.
 max_input_tokens = 12000
 max_attempts = 3

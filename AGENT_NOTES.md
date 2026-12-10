@@ -755,3 +755,7 @@ When resuming work:
 - Baseline 04ef90c preceded implementation. The active grouped classifier returns 0–1 confidence and source-specific quotes and explanations. Formatter IDs map retained summaries to URLs; the NVD reference resolves only to the description. Both reserved outcomes allow empty evidence and explanations.
 - Schema 6 persists final and per-group details. One budgeted citation repair can correct source attribution. Persistent invalid evidence survives in the final response with diagnostics and a degraded status. Confidence for matching reserved outcomes across groups is their minimum. No live model run.
 - Offline suite passed (152 tests), including quoted text associated with the wrong source, repaired and unrepaired references, both reserved outcomes, and scoring once.
+
+- Classifier update: a single contextual correction per group covers labels, schema and evidence. Exhaustion produces a partial scan with only validated positives. Classifier technical retries are separate and use configurable 30/60-second waits.
+
+- Schema 7 scores every selected benchmark CVE once, using validated partial predictions or an empty prediction for operational errors. It reports exact match, micro and support-weighted metrics, and separate scored/completed counts. Classifier truncation uses provider usage and the contextual correction. Verified with the offline suite and a mock HTTP completion through the installed OpenAI adapter.

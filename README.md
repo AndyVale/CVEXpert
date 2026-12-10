@@ -68,7 +68,7 @@ uv run python src/CVE_expert_seq.py --benchmark CVE-2021-27103 CVE-2024-27443
 
 The optional `--max-chat-tokens-per-cve 50000` sets the limit for that invocation in either mode. It takes precedence over the TOML value and is included in the effective configuration fingerprint and run metadata.
 
-At least one CVE ID is required in either mode. With `--benchmark`, every requested CVE must appear in the expected-classification file; otherwise setup fails before any live requests. Other cases in that file may be omitted. Results follow command-line order, and benchmark coverage and scores include only requested CVEs. Accuracy means the fraction of scored CVEs whose complete label set matches exactly; precision, recall, and F1 use micro averaging. At completion, benchmark mode prints an aligned table containing each CVE's status, expected and predicted labels, per-CVE metrics, aggregate metrics, and coverage. Failed CVEs remain visible with unavailable metrics shown as `—`. Classification-only mode does not print a score table. Add `-v` or `--verbose` for recoverable warnings, a safe configuration table, and stage-level summaries. Normal output includes run and CVE lifecycle messages, progress bars, terminal errors, and completion.
+At least one CVE ID is required in either mode. With `--benchmark`, every requested CVE must appear in the expected-classification file; otherwise setup fails before any live requests. Other cases in that file may be omitted. Results follow command-line order, and benchmark coverage and scores include only requested CVEs. Accuracy means the fraction of scored CVEs whose complete label set matches exactly; precision, recall, and F1 are reported with both micro and support-weighted averaging. At completion, benchmark mode prints an aligned table containing each CVE's status, expected and predicted labels, per-CVE metrics, aggregate metrics, and coverage. Every selected CVE contributes once with its final predictions. Partial cases use validated labels and operational errors score as empty predictions. The log retains each final status. `scored` counts evaluated cases and `classifications_completed` counts successful and degraded classifications. Unsuffixed precision, recall and F1 keys retain their micro meaning. Classification-only mode does not print a score table. Add `-v` or `--verbose` for recoverable warnings, a safe configuration table, and stage-level summaries. Normal output includes run and CVE lifecycle messages, progress bars, terminal errors, and completion.
 
 Console messages are written through `tqdm`, so verbose warnings and errors do not corrupt active progress bars. Warnings are yellow and errors are red in an interactive terminal. Set the standard `NO_COLOR` environment variable to disable ANSI colors. Technical diagnostics are shortened to one line, and configured API keys are redacted; the configuration table reports credentials only as `configured`. Recoverable warnings remain recorded in the JSON artifact even when normal mode does not print them.
 
@@ -76,13 +76,13 @@ This is a live workflow: it contacts NVD, downloads external pages, and invokes 
 
 Every run selects a new artifact name. Benchmark files use `logs/RUN_<number>_<UTC timestamp>_<UUID prefix>.json`; classification files use the analogous `logs/CLASSIFY_<UTC timestamp>_<UUID prefix>.json`. Existing artifacts, including historical `logs/RUN_0.json`, are never selected as a new run target. Checkpoints are written to a same-directory temporary file, flushed, synchronized, and atomically replaced. Classification artifacts omit expected labels and scores; benchmark artifacts retain each case's rationale and sources.
 
-Each current artifact (schema version 6) records a UUID, zero-based benchmark run number, UTC start/completion times, monotonic durations, pipeline structure, taxonomy and prompt/schema versions, Git revision/dirty state, direct dependency versions, and a secret-free configuration fingerprint. Each CVE includes safe request-attempt telemetry and aggregate request, retry, repair, token, pacing, and latency totals. Telemetry retains provider request IDs and selected rate-limit headers when available, but never prompts, responses, credentials, or raw exception messages.
+Each current artifact (schema version 7) records a UUID, zero-based benchmark run number, UTC start/completion times, monotonic durations, pipeline structure, taxonomy and prompt/schema versions, Git revision/dirty state, direct dependency versions, and a secret-free configuration fingerprint. Each CVE includes safe request-attempt telemetry and aggregate request, retry, repair, token, pacing, and latency totals. Telemetry retains provider request IDs and selected rate-limit headers when available, but never prompts, responses, credentials, or raw exception messages.
 
 Schema 4 adds `pipeline_metadata.max_chat_tokens_per_cve` and each CVE's `chat_budget`. The latter records `limit`, `operational_tokens`, `audit_tokens` (all chat attempts), `recovery_excluded_tokens`, `pending_attempt` (the 1-based CVE request index), `minimum_classification_tokens`, and `final_classification_tokens`. Disabled or uncomputed limits and estimates are `null`. `omitted_references` lists each affected source and its reason, together with required and available tokens for aggregate budget omissions. `omitted_reference_count` gives the number of skipped sources. Local chat budget errors also include `required_tokens` and `available_tokens` in `error`. Each request record identifies chat via `is_chat` and carries its `request_index`. The combined request audit still counts embeddings and chat. Historical artifacts retain their original schemas.
 
 ### Verify a prediction
 
-In schema 6, open the CVE's `classifications` array. Each final label has a
+From schema 6 onward, open the CVE's `classifications` array. Each final label has a
 model-reported confidence from 0 to 1 and an `evidence` list. Each entry gives
 a verbatim `quote`, a `reference` and an `explanation` of how the quote supports
 the label. Look up `REF_1`, `REF_2`, etc. in `reference_urls`, then use the URL
@@ -90,13 +90,17 @@ as the key in `summaries`. A quote from `NVD` is checked against `nvd_descriptio
 CWE context informs classification but is outside the set of citable passages.
 
 Each positive label needs evidence. Both reserved outcomes allow empty evidence
-and explanations. A mismatched citation triggers one budgeted correction with
-the citable texts. If the second response has valid structure and labels but a
-citation still fails, the log keeps the last evidence and lists the problems
-in `evidence_errors`. The CVE is degraded and scored once. Transport, budget
-and malformed-output failures retain their regular handling. An empty error
-list verifies source attribution; a reviewer still needs to judge whether the
-explanation supports the label. Confidence is a model assessment.
+and explanations. The classifier allows at most one correction per group for any schema,
+label or citation error. The correction includes the original context and candidates,
+the rejected response and the validation problem. It can select different labels.
+Both usable responses count toward the token budget. If the correction cannot fit or
+validation still fails, the CVE is marked `partial`. Only previously validated
+positive predictions survive. A truncated classifier response (finish reason `length`) consumes its reported tokens and uses the same correction allowance. The audit marks it as invalid output.
+Technical classifier failures retry the same request up to twice, with configurable
+`[classification].first_retry_seconds` and `second_retry_seconds` (30 and 60 by default).
+The audit records technical attempts and waits, and the operational chat budget releases
+their estimated tokens. A reviewer still needs to judge whether each quote supports
+the predicted label. Confidence is a model assessment.
 
 Group-level judgments remain in `classification_groups`. Final details follow the
 same most-specific selection as `classification_output`. If multiple groups

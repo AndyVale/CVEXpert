@@ -131,6 +131,8 @@ class ClassificationSettings:
     max_attempts: int = 3
     structured_repair_attempts: int = 1
     max_output_tokens: int = 512
+    first_retry_seconds: float = 30.0
+    second_retry_seconds: float = 60.0
 
 
 @dataclass(frozen=True)
@@ -428,6 +430,8 @@ def _parse_runtime_config(
         "classification",
         {
             "max_input_tokens",
+            "first_retry_seconds",
+            "second_retry_seconds",
             "max_attempts",
             "structured_repair_attempts",
             "max_output_tokens",
@@ -685,6 +689,8 @@ def _parse_runtime_config(
         ),
     )
     classification_settings = ClassificationSettings(
+        first_retry_seconds=positive_optional_number(classification_data, "classification", "first_retry_seconds", 30.0),
+        second_retry_seconds=positive_optional_number(classification_data, "classification", "second_retry_seconds", 60.0),
         max_input_tokens=max_input_tokens,
         max_attempts=positive_optional_integer(
             classification_data, "classification", "max_attempts", 3

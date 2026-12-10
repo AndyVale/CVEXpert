@@ -12,7 +12,6 @@ from Graph.audit import (
     bind_execution_context,
     request_scope,
 )
-from Graph.errors import PipelineStageError
 from Graph.model_requests import RepositoryRetryEmbeddings, invoke_structured
 from Graph.Nodes.classifiers import CVEClassifierNode, _labels_from_result
 from Graph.Nodes.summarizers import CVEAwareSummarizerNode
@@ -153,16 +152,15 @@ class StructuredRequestTests(unittest.TestCase):
         self.assertEqual(len(result["pipeline_warnings"]), 1)
         self.assertEqual(len(model.prompts), 2)
 
-    def test_classifier_remains_terminal_after_exhausted_repair(self):
+    def test_classifier_returns_partial_after_exhausted_repair(self):
         model = RawStructuredModel(
             [raw_result({"labels": []}), raw_result({"labels": ["UNKNOWN"]})]
         )
         node = CVEClassifierNode(model, TEST_TAXONOMY, 12_000)
 
-        with self.assertRaises(PipelineStageError) as raised:
-            node({"cve_id": "CVE-2024-0001", "rag": "Evidence"})
-
-        self.assertEqual(raised.exception.stage, "classify")
+        result = node({"cve_id": "CVE-2024-0001", "rag": "Evidence"})
+        self.assertTrue(result["classification_partial"])
+        self.assertEqual(result["cve_labels"], [])
         self.assertEqual(len(model.prompts), 2)
 
     def test_summarizer_truncates_oversized_untrusted_input(self):

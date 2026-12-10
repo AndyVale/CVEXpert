@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 import json
+import traceback
 from typing import Any, TypeVar
 
-from Graph.audit import estimate_tokens, mark_last_request_invalid, request_scope
-from Graph.resilience import RetryPolicy, execute_with_retry
+from openai import LengthFinishReasonError
+
+from Graph.audit import ChatBudgetExceeded, estimate_tokens, mark_last_request_invalid, request_scope
+from Graph.resilience import MissingProviderChoice, RetryPolicy, execute_with_retry
 
 
 T = TypeVar("T")
@@ -78,6 +81,9 @@ def _usage(value: Any) -> tuple[int, int, int] | None:
     raw = _raw_message(value)
     if raw is None:
         raw = value
+    sdk_usage = getattr(raw, "usage", None)
+    if sdk_usage is not None:
+        return _reported_usage(sdk_usage.model_dump(), "prompt_tokens", "completion_tokens")
     usage = getattr(raw, "usage_metadata", None)
     if isinstance(usage, Mapping):
         counts = _reported_usage(usage, "input_tokens", "output_tokens")
@@ -131,6 +137,57 @@ Return only the corrected structured result.
 """
 
 
+class IncompleteGroup(ValueError):
+    """Validation failed or the contextual correction could not fit."""
+
+
+class TruncatedOutput(ValueError):
+    """The provider stopped generation at the output length limit."""
+
+
+def _truncated_completion(error: LengthFinishReasonError) -> dict:
+    completion = error.completion
+    message = completion.choices[0].message
+    return {"raw": completion, "parsed": message.content or message.model_dump(exclude_none=True),
+            "parsing_error": TruncatedOutput("finish_reason=length: return a shorter complete response")}
+
+
+def _classifier_response(model, prompt):
+    try:
+        value = model.invoke(prompt)
+    except LengthFinishReasonError as error:
+        return _truncated_completion(error)
+    except (TypeError, KeyError, ValueError, IndexError) as error:
+        message = str(error).lower()
+        missing_choices = "choices" in message and any(
+            word in message for word in ("missing", "null", "empty", "no choices")
+        )
+        # The SDK iterates null choices and LangChain indexes empty generations
+        # before either wrapper exposes a response envelope to its caller.
+        frame = traceback.extract_tb(error.__traceback__)[-1]
+        null_choices = (isinstance(error, TypeError) and frame.name == "parse_chat_completion"
+                        and "chat_completion.choices" in (frame.line or ""))
+        empty_generation = (isinstance(error, IndexError)
+                            and frame.filename.endswith("/language_models/chat_models.py")
+                            and frame.name == "invoke")
+        if (missing_choices or null_choices or empty_generation
+                or message.startswith("unexpected response type from openai-compatible endpoint")):
+            raise MissingProviderChoice() from error
+        raise
+    if isinstance(value, Mapping) and "choices" in value and not value["choices"]:
+        raise MissingProviderChoice()
+    parsed, raw, problem = _parsed_response(value)
+    if isinstance(problem, LengthFinishReasonError):
+        return _truncated_completion(problem)
+    if (getattr(raw, "response_metadata", {}) or {}).get("finish_reason") == "length":
+        return {**value, "parsing_error": TruncatedOutput("finish_reason=length: return a shorter complete response")}
+    if parsed is None and (raw is not None or not problem) and not any(
+        getattr(raw, key, None) for key in ("content", "tool_calls", "invalid_tool_calls")
+    ):
+        raise MissingProviderChoice()
+    return value
+
+
 def invoke_structured(
     model: Any,
     *,
@@ -158,10 +215,18 @@ def invoke_structured(
         # Small test doubles and older compatible wrappers may omit include_raw.
         structured_model = model.with_structured_output(schema)
 
+    def invoke(prompt_text: str):
+        if stage == "classify":
+            return _classifier_response(structured_model, prompt_text)
+        return structured_model.invoke(prompt_text)
+
     request_prompt = prompt
+    repairing_truncation = False
     for repair_number in range(repair_attempts + 1):
         input_tokens = estimated_structured_input_tokens(request_prompt, schema)
         if input_tokens > max_input_tokens:
+            if repair_number and stage == "classify":
+                raise IncompleteGroup("Correction exceeds classifier input limit")
             raise ValueError("Structured model input exceeds the configured limit")
         request_operation = (
             operation if repair_number == 0 else f"{operation}_repair"
@@ -172,15 +237,24 @@ def invoke_structured(
             source=source,
             model=model_name,
         ):
-            response = execute_with_retry(
-                lambda: structured_model.invoke(request_prompt),
-                policy=retry_policy,
-                pacer=pacer,
-                estimated_input_tokens=input_tokens,
-                estimated_output_tokens=max_output_tokens,
-                usage=_usage,
-                chat_reserve=chat_reserve,
-            )
+            try:
+                response = execute_with_retry(
+                    lambda: invoke(request_prompt),
+                    policy=retry_policy,
+                    pacer=pacer,
+                    estimated_input_tokens=input_tokens,
+                    estimated_output_tokens=max_output_tokens,
+                    usage=_usage,
+                    chat_reserve=chat_reserve,
+                )
+            except ChatBudgetExceeded as error:
+                if repair_number and stage == "classify":
+                    raise IncompleteGroup(str(error)) from error
+                raise
+            except Exception as error:
+                if repairing_truncation:
+                    raise IncompleteGroup("Could not complete the correction after truncated output") from error
+                raise
 
         parsed, raw, parsing_error = _parsed_response(response)
         try:
@@ -188,9 +262,21 @@ def invoke_structured(
                 raise parsing_error
             return validator(parsed)
         except Exception as validation_error:
-            mark_last_request_invalid("structured_output")
+            repairing_truncation = isinstance(validation_error, TruncatedOutput)
+            mark_last_request_invalid("truncated_output" if repairing_truncation else "structured_output")
             if repair_number >= repair_attempts:
+                if stage == "classify":
+                    raise IncompleteGroup("Group output failed validation") from validation_error
                 raise
+            if stage == "classify":
+                prior = parsed
+                if prior is None:
+                    prior = (getattr(raw, "content", None) or getattr(raw, "invalid_tool_calls", None)
+                             or getattr(raw, "tool_calls", None) or getattr(raw, "additional_kwargs", {}))
+                request_prompt = prompt + "\nReconsider the candidate labels and evidence. " + _repair_prompt(
+                    validation_error, json.dumps(prior, ensure_ascii=False, default=str)
+                )
+                continue
             prior = _prior_output(parsed, raw)
             request_prompt, _ = truncate_text_for_prompt(
                 prior,

@@ -33,6 +33,10 @@ RATE_LIMIT_HEADERS = {
 }
 
 
+class MissingProviderChoice(ConnectionError):
+    """The provider returned no usable completion choice."""
+
+
 class GeminiKeys:
     """Active credential shared by the two synchronous chat stages."""
 
@@ -66,6 +70,7 @@ class RetryPolicy:
     max_backoff_seconds: float = 30.0
     max_retry_after_seconds: float = 30.0
     gemini_keys: GeminiKeys | None = None
+    delays: tuple[float, ...] | None = None
 
 
 def _status_code(error: BaseException) -> int | None:
@@ -208,7 +213,9 @@ def execute_with_retry(
             retry_after = _retry_after_seconds(error)
             rotate = keys is not None and credential_failure(error) and switches < len(keys.keys) - 1
             will_retry = rotate or (retryable and ordinary_attempt < policy.max_attempts)
-            if retry_after is not None and retry_after > policy.max_retry_after_seconds:
+            if policy.delays is not None:
+                will_retry = will_retry and attempt < policy.max_attempts and attempt <= len(policy.delays)
+            if policy.delays is None and retry_after is not None and retry_after > policy.max_retry_after_seconds:
                 will_retry = False
                 category = "retry_after_exceeds_limit"
             delay = 0.0
@@ -217,8 +224,8 @@ def execute_with_retry(
                     policy.max_backoff_seconds,
                     policy.initial_backoff_seconds * (2 ** (ordinary_attempt - 1)),
                 )
-                delay = random_uniform(0.0, exponential_cap)
-                if retry_after is not None:
+                delay = policy.delays[attempt - 1] if policy.delays is not None else random_uniform(0.0, exponential_cap)
+                if policy.delays is None and retry_after is not None:
                     delay = max(delay, retry_after)
                 if context is not None and delay >= context.remaining_seconds():
                     will_retry = False

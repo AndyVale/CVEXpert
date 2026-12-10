@@ -237,7 +237,7 @@ def aggregate_request_records(records: list[dict[str, Any]]) -> dict[str, Any]:
         "requests": len(records),
         "retries": sum(1 for record in records if record.get("attempt", 1) > 1),
         "repairs": sum(
-            1 for record in records if str(record.get("operation", "")).endswith("_repair")
+            1 for record in records if record.get("attempt", 1) == 1 and str(record.get("operation", "")).endswith("_repair")
         ),
         "input_tokens": 0,
         "output_tokens": 0,
@@ -263,7 +263,7 @@ def aggregate_request_records(records: list[dict[str, Any]]) -> dict[str, Any]:
         stage_totals["requests"] += 1
         if record.get("attempt", 1) > 1:
             stage_totals["retries"] += 1
-        if str(record.get("operation", "")).endswith("_repair"):
+        if record.get("attempt", 1) == 1 and str(record.get("operation", "")).endswith("_repair"):
             stage_totals["repairs"] += 1
         for key in ("input_tokens", "output_tokens", "total_tokens"):
             value = int(record.get(key) or 0)

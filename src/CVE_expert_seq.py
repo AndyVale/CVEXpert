@@ -333,7 +333,7 @@ def _run_cases(
     if benchmark is not None:
         metadata["run_number"] = run_number
         metadata["expected_classification_file"] = str(benchmark.source_path)
-    log = {"schema_version": 6, "pipeline_metadata": metadata, "cves": {}}
+    log = {"schema_version": 7, "pipeline_metadata": metadata, "cves": {}}
     if benchmark is not None:
         log["aggregated_scores"] = {}
 
@@ -395,6 +395,8 @@ def _run_cases(
             predicted = state["cve_labels"]
             warnings = list(state.get("pipeline_warnings", []))
             status = "degraded" if warnings else "success"
+            if state.get("classification_partial"):
+                status = "partial"
             entry = {
                 "status": status,
                 "pipeline_warnings": warnings,
@@ -422,10 +424,6 @@ def _run_cases(
                 entry["reference_focus"] = state["reference_focus"]
             if progress.timings:
                 entry["stage_timings"] = progress.timings
-            if expected is not None:
-                entry["individual_scores"] = compute_individual_scores(
-                    expected, predicted, taxonomy.all_labels
-                )
             log["cves"][cve_id] = entry
             LOGGER.info(
                 "%s %s finished: status=%s labels=%s duration=%.2fs",
@@ -481,6 +479,10 @@ def _run_cases(
             if progress.timings:
                 error_entry["stage_timings"] = progress.timings
             log["cves"][cve_id] = error_entry
+        entry = log["cves"][cve_id]
+        if expected is not None and entry["status"] != "pending":
+            predictions = [] if entry["status"] == "error" else entry["classification_output"]
+            entry["individual_scores"] = compute_individual_scores(expected, predictions, taxonomy.all_labels)
         if recovering:
             log["cves"][cve_id]["recovery_audit"] = recovery_audit
         run_records.extend(context.records[record_offset:])
@@ -497,9 +499,8 @@ def _run_cases(
         all_y_true: list[list[str]] = []
         all_y_pred: list[list[str]] = []
         for entry in log["cves"].values():
-            if entry["status"] in {"success", "degraded"}:
-                all_y_true.append(entry["expected_labels"])
-                all_y_pred.append(entry["classification_output"])
+            all_y_true.append(entry["expected_labels"])
+            all_y_pred.append([] if entry["status"] == "error" else entry["classification_output"])
         aggregation_complete = True
         if all_y_true:
             try:
@@ -519,10 +520,12 @@ def _run_cases(
             {
                 "total": len(cases),
                 "scored": len(all_y_true),
+                "classifications_completed": successful + degraded,
                 "successful": successful,
                 "degraded": degraded,
+                "partial": statuses.count("partial"),
                 "failed": failed,
-                "complete": aggregation_complete and failed == 0 and len(all_y_true) == len(cases),
+                "complete": aggregation_complete and len(all_y_true) == len(cases),
             }
         )
         _write_log(output_file, log)
@@ -536,10 +539,11 @@ def _run_cases(
     _write_log(output_file, log)
 
     LOGGER.info(
-        "%s Completed: successful=%s degraded=%s failed=%s file=%s",
+        "%s Completed: successful=%s degraded=%s partial=%s failed=%s file=%s",
         run_label,
         successful,
         degraded,
+        statuses.count("partial"),
         failed,
         output_file.resolve(),
     )
@@ -718,7 +722,8 @@ def build_pipeline(runtime_config: RuntimeConfig, taxonomy: Taxonomy):
         max_input_tokens=runtime_config.classification.max_input_tokens,
         model_name=chat_settings.classifier_model,
         retry_policy=RetryPolicy(
-            max_attempts=runtime_config.classification.max_attempts,
+            max_attempts=min(3, runtime_config.classification.max_attempts),
+            delays=(runtime_config.classification.first_retry_seconds, runtime_config.classification.second_retry_seconds),
             gemini_keys=keys,
             initial_backoff_seconds=retry_settings.initial_backoff_seconds,
             max_backoff_seconds=retry_settings.max_backoff_seconds,

@@ -156,7 +156,8 @@ class EvaluatorTests(unittest.TestCase):
 
         self.assertEqual(
             scores,
-            {"accuracy": 1.0, "precision": 1.0, "recall": 1.0, "f1": 1.0},
+            dict.fromkeys(("accuracy", "precision", "recall", "f1", "precision_micro", "recall_micro",
+                           "f1_micro", "precision_weighted", "recall_weighted", "f1_weighted"), 1.0),
         )
 
     def test_grouped_scores_cover_multiple_cves(self):
@@ -176,7 +177,8 @@ class EvaluatorTests(unittest.TestCase):
 
         self.assertEqual(
             scores,
-            {"accuracy": 0.0, "precision": 0.0, "recall": 0.0, "f1": 0.0},
+            dict.fromkeys(("accuracy", "precision", "recall", "f1", "precision_micro", "recall_micro",
+                           "f1_micro", "precision_weighted", "recall_weighted", "f1_weighted"), 0.0),
         )
 
     def test_exact_match_accuracy_counts_complete_label_sets(self):
@@ -478,7 +480,7 @@ class RunnerTests(unittest.TestCase):
         )
         self.assertEqual(log["aggregated_scores"]["f1"], 1.0)
         self.assertEqual(log["aggregated_scores"]["accuracy"], 1.0)
-        self.assertEqual(log["schema_version"], 6)
+        self.assertEqual(log["schema_version"], 7)
         UUID(log["pipeline_metadata"]["run_id"])
         self.assertEqual(log["pipeline_metadata"]["run_number"], 0)
         self.assertNotIn("RUN_N", log["pipeline_metadata"])
@@ -612,6 +614,7 @@ class RunnerTests(unittest.TestCase):
         test_cves = {
             "CVE-SUCCESS": ["XSS"],
             "CVE-DEGRADED": ["SQLi"],
+            "CVE-PARTIAL": ["SQLi", "XSS"],
             "CVE-ERROR": ["XSS"],
         }
         warning = {
@@ -628,6 +631,7 @@ class RunnerTests(unittest.TestCase):
                     "rag": "Context",
                     "cve_labels": ["XSS"],
                 },
+                "CVE-PARTIAL": {"cve_labels": ["SQLi"], "classification_partial": True},
                 "CVE-DEGRADED": {
                     "nvd_description": "Description",
                     "summaries": {"url": "Usable evidence"},
@@ -679,21 +683,19 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(terminal_entry["partial_stage_counts"]["reference_urls"], 1)
         self.assertEqual(terminal_entry["labels_motivation"], {})
         self.assertEqual(terminal_entry["labels_confidence"], {})
-        self.assertEqual(
-            log["aggregated_scores"],
-            {
-                "accuracy": 1.0,
-                "precision": 1.0,
-                "recall": 1.0,
-                "f1": 1.0,
-                "total": 3,
-                "scored": 2,
-                "successful": 1,
-                "degraded": 1,
-                "failed": 1,
-                "complete": False,
-            },
-        )
+        aggregate = log["aggregated_scores"]
+        self.assertEqual(aggregate["scored"], 4)
+        self.assertEqual(aggregate["classifications_completed"], 2)
+        self.assertEqual(aggregate["partial"], 1)
+        self.assertTrue(aggregate["complete"])
+        for name, value in {"accuracy": 0.5, "precision_micro": 1, "recall_micro": 3/5,
+                            "f1_micro": 3/4, "precision_weighted": 1, "recall_weighted": 3/5,
+                            "f1_weighted": 0.7}.items():
+            self.assertAlmostEqual(aggregate[name], value, msg=name)
+        self.assertTrue(all(value == 0 for value in terminal_entry["individual_scores"].values()))
+        partial = log["cves"]["CVE-PARTIAL"]["individual_scores"]
+        self.assertAlmostEqual(partial["f1_micro"], 2/3)
+        self.assertAlmostEqual(partial["f1_weighted"], 0.5)
 
     def test_classification_mode_writes_distinct_unscored_logs(self):
         pipeline = FakePipeline({

@@ -64,6 +64,7 @@ def check_evidence(items: list[dict], sources: dict[str, str]) -> list[str]:
                 issues.append(f"evidence {index}: quote must occur verbatim in that reference")
             if positive and not citation["explanation"].strip():
                 issues.append(f"evidence {index}: explain why the quote supports the label")
-        item["evidence_errors"] = issues
+        if not issues:
+            item["evidence_errors"] = []
         problems.extend(f"{item['label']}: {issue}" for issue in issues)
     return problems
