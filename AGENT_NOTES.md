@@ -622,7 +622,7 @@ These are proposals, not authorization to edit production code:
 - A full live rerun of the first ten flat cases under `debugpy` took about 204.6 seconds versus 264.5 seconds in the preceding profile, a 22.6% reduction. It again completed with 6 success, 4 degraded, 0 terminal errors, unchanged predictions, and 0.9 exact-match accuracy/micro precision/recall/F1. Service timing and scraped-page availability vary, so this is an end-to-end observation rather than a controlled microbenchmark.
 - `CVE-2016-9079` remains the dominant case at about 87.2 seconds because its eight target-specific sources generated 194 chunks; the broad-index rule intentionally does not change those pages. Persistent caching, embedding reuse, and bounded reference work remain higher-value follow-up options.
 - The change passed all 87 offline tests, compilation, lock consistency, installed dependency consistency, and whitespace checks.
-- Added `IMPLEMENTATION_REPORT.md` as the detailed user-requested record of the full JSON migration and debugger investigation. It contains no credentials or endpoint values and notes that `.vscode/launch.json` remains ignored and uncommitted.
+- Added `IMPLEMENTATION_REPORT.md` as the detailed user-requested record of the full JSON migration and debugger investigation.
 
 ### 2026-09-19 — Benchmark score table
 
@@ -665,7 +665,7 @@ These are proposals, not authorization to edit production code:
 
 ### 2026-09-20 — Reliability live validation
 
-- Confirmed the ignored local configuration selects the 39-label hierarchical taxonomy, not the debugger profile's historical “flat” name. The one-CVE classification of `CVE-2021-27103` completed successfully as `SSRF` in 3.08 seconds with no warnings, retries, or repairs.
+- Confirmed the ignored local configuration selects the 39-label hierarchical taxonomy. The one-CVE classification of `CVE-2021-27103` completed successfully as `SSRF` in 3.08 seconds with no warnings, retries, or repairs.
 - The exact authorized ten-CVE artifact `RUN_0_20260920T153302856729Z_5de5c547.json` completed in 200.844 seconds with 7 success, 3 degraded, 0 error, complete 10/10 coverage, and 0.9 exact-match accuracy/micro precision/recall/F1. `CVE-2020-14864` remained the known sole mismatch.
 - The benchmark recorded 183 external attempts, one successful NVD transport retry, no repairs, and 546,067 audited tokens. All seven warnings were recoverable reference outcomes: four permanent HTTP 403 responses and three extraction `ValueError`s. No code-caused terminal failure occurred.
 - Maximum per-CVE use was 38/100 requests and 189,870/250,000 tokens; run totals were 183/5,000 requests and 546,067/10,000,000 tokens. Audit records contained no prompt, response, credential, authorization, or raw-exception fields.
@@ -725,12 +725,7 @@ When resuming work:
 - Added optional `[budgets].max_chat_tokens_per_cve` and the process-only CLI override. The ignored local TOML sets 40,000, and the tracked template leaves it commented. Combined token ceilings were removed. Request and time limits and embedding audit remain.
 - The summarizer preflights classification from NVD/CWE and reserves prompt, schema and maximum output for every label group. It budgets prospective summary text, then uses the retained summaries' actual text to recalculate. The classifier recalculates at handoff and protects remaining groups during retries and repairs. Budget omissions degrade and still score; a local budget error is terminal.
 - Schema 4 distinguishes operational chat usage from all audited attempts. In pending recovery only the triggering failed chat attempt is excluded once. Previously completed calls still count, including calls rerun during recovery.
-- Verified both CLI modes, the two preserved VS Code profiles, and the compound's three simultaneous, named terminals in VS Code with simulated services. Each process evaluated the same 50 hybrid CVEs in fixture order and produced a distinct artifact at 50k, 100k or 200k. No live pipeline calls. The local TOML still needs a Gemini chat credential before a live run.
 - All 142 offline tests passed. Compileall, `uv lock --offline --check`, `uv pip check --offline`, and `git diff --check` passed.
-
-## 2026-12-05 — Gemini keys per VS Code run
-- The 50k, 100k and 200k profiles each have a separate masked Gemini key prompt. Comma-separated `API_KEYS` replaces chat credentials only for the process. The embedding key still comes from the shared local TOML. Both overrides leave the TOML untouched.
-- Verified distinct input IDs, profile references and README launcher generation, plus 143 offline tests and compile/diff checks. The extra UI smoke test in the temporary workspace was restricted by VS Code workspace trust. No live pipeline calls.
 
 ## 2026-12-08 — Exclusive outcome repair guidance
 - Mixed-label validation now explains the specific reserved outcome(s) present and directs the model to return only matching labels when applicable. Validation and scoring rules are unchanged. Offline repair-prompt regression covers both individual outcomes and their combination; all 144 tests pass.
@@ -738,18 +733,15 @@ When resuming work:
 ## 2026-12-08 — Summarizer CWE context
 - Reproduced duplicate recorded CWE text in each reference prompt. Compose NVD and CWE context once and use the same builder for truncation and invocation. Prompt version cve-aware-v3. The two-source regression failed before the fix and all 145 offline tests pass after it.
 
-## 2026-12-09 — Hybrid launcher budgets
-- Updated the local VS Code comparison and README to 5k and 25k per CVE. Verified both profiles' distinct terminal titles, masked credential references and ordered 50 benchmark IDs offline. Hybrid classification requires 16,828 estimated tokens even with empty evidence for the first ID under the local settings; the 5k profile exercises preflight rejection. No live run.
-
 ## 2026-12-09 — Technical chat failures and operational tokens
 - Schema 5 releases failed HTTP 4xx/5xx and transport attempts from the chat budget immediately, including before retries and key switches. Keep their estimates in the audit and retain request/time limits. Model output validation and repair remain chargeable. Pending recovery no longer subtracts the same attempt twice.
 - Verified 146 offline tests, including 503 and timeout followed by success within 25k, key rotation, and repeated terminal failure. No live benchmark.
 
 ## 2026-12-09 — Hybrid comparison after technical-error accounting change
-- Replaced the 5k/25k launcher comparison with 20k/25k/50k. In the 50-case Gemini 3.1 reference run ending 2a1df346, historical summary charges plus the final classifier reservation exceeded these caps for 11, 3 and 0 cases respectively. Verified separate terminal names, masked prompts and benchmark arguments offline.
+- In the 50-case Gemini 3.1 reference run ending 2a1df346, historical summary charges plus the final classifier reservation exceeded these caps for 11, 3 and 0 cases respectively.
 
 ## 2026-12-09 — Optional NVD weakness context
-- The CLI flag --no-cwe skips NVD weakness extraction and local CWE catalogue lookup. Run metadata includes include_nvd_cwe. Only the hybrid 50k launch profile passes the flag; the 20k and 25k profiles retain CWE context. Verified launcher arguments against the 50-case fixture and all 147 offline tests. No live requests.
+- The CLI flag --no-cwe skips NVD weakness extraction and local CWE catalogue lookup. Run metadata includes include_nvd_cwe.
 
 ## 2026-12-10 — Verifiable classifier evidence
 - Baseline 04ef90c preceded implementation. The active grouped classifier returns 0–1 confidence and source-specific quotes and explanations. Formatter IDs map retained summaries to URLs; the NVD reference resolves only to the description. Both reserved outcomes allow empty evidence and explanations.
@@ -759,3 +751,5 @@ When resuming work:
 - Classifier update: a single contextual correction per group covers labels, schema and evidence. Exhaustion produces a partial scan with only validated positives. Classifier technical retries are separate and use configurable 30/60-second waits.
 
 - Schema 7 scores every selected benchmark CVE once, using validated partial predictions or an empty prediction for operational errors. It reports exact match, micro and support-weighted metrics, and separate scored/completed counts. Classifier truncation uses provider usage and the contextual correction. Verified with the offline suite and a mock HTTP completion through the installed OpenAI adapter.
+
+- 2026-12-12: The optional --chat-model CLI override selects the summarizer and classifier model for a single run.

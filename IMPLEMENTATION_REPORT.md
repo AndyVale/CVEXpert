@@ -258,10 +258,6 @@ The final offline checks completed without live requests:
 
 Coverage includes all three supplied fixture pairs, retry and deadline behavior, safe NVD/reference handling, content and chunk limits, partial filtering, structured-output repair, input/output token bounds, request audit aggregation, run/CVE exhaustion, partial warning preservation, unique schema-versioned filenames, and atomic checkpoint failure behavior.
 
-## Debugger configuration
-
-`.vscode/launch.json` contains a launch configuration named `Benchmark: first 10 flat CVEs` with the ten IDs listed above and `--benchmark`. It uses the repository `.venv`, runs from the workspace root, and remains ignored and uncommitted as requested.
-
 ## Commit breakdown
 
 The work was divided into cohesive commits:

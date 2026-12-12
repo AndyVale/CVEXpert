@@ -831,6 +831,7 @@ def main(
     benchmark: bool = False,
     cve_ids: Sequence[str] = (),
     include_cwe: bool = True,
+    chat_model: str | None = None,
     max_chat_tokens_per_cve: int | None = None,
 ):
     """Build one live pipeline for the requested CVEs, optionally with scoring."""
@@ -843,6 +844,10 @@ def main(
 
     configure_console(verbose=verbose)
     runtime_config = validate_runtime_config()
+    if chat_model:
+        runtime_config = replace(runtime_config, chat=replace(
+            runtime_config.chat, classifier_model=chat_model, summarizer_model=chat_model,
+        ))
     if not include_cwe:
         runtime_config = replace(runtime_config, nvd=replace(runtime_config.nvd, include_cwe=False))
     if max_chat_tokens_per_cve is not None:
@@ -934,6 +939,7 @@ def cli(argv: Sequence[str] | None = None) -> int:
         "--no-cwe", dest="include_cwe", action="store_false",
         help="omit NVD weakness associations and their catalogue definitions from model inputs",
     )
+    parser.add_argument("--chat-model", help="override both summarizer and classifier models for this run")
     args = parser.parse_args(argv)
     if args.max_chat_tokens_per_cve is not None:
         try:
@@ -950,6 +956,7 @@ def cli(argv: Sequence[str] | None = None) -> int:
             benchmark=args.benchmark,
             cve_ids=args.cve_ids,
             include_cwe=args.include_cwe,
+            chat_model=args.chat_model,
             max_chat_tokens_per_cve=args.max_chat_tokens_per_cve,
         )
     except KeyboardInterrupt:

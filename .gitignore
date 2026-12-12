@@ -6,3 +6,5 @@ config.*.toml
 .vscode
 logs/
 __pycache__
+/scripts/debug_*.py
+.DS_Store

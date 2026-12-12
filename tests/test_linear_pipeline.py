@@ -911,10 +911,10 @@ class RunnerTests(unittest.TestCase):
 
     def test_cli_passes_verbose_flag_to_main(self):
         with patch.object(CVE_expert_seq, "main") as main:
-            exit_code = CVE_expert_seq.cli(["--verbose", "--benchmark", "--no-cwe", "CVE-2024-0001"])
+            exit_code = CVE_expert_seq.cli(["--verbose", "--benchmark", "--no-cwe", "--chat-model", "gemini-3.5-flash-lite", "CVE-2024-0001"])
 
         self.assertEqual(exit_code, 0)
-        main.assert_called_once_with(verbose=True, benchmark=True, cve_ids=["CVE-2024-0001"], max_chat_tokens_per_cve=None, include_cwe=False)
+        main.assert_called_once_with(verbose=True, benchmark=True, cve_ids=["CVE-2024-0001"], max_chat_tokens_per_cve=None, include_cwe=False, chat_model="gemini-3.5-flash-lite")
 
     def test_cli_passes_explicit_cve_ids_to_classification_mode(self):
         with patch.object(CVE_expert_seq, "main") as main:
@@ -925,6 +925,7 @@ class RunnerTests(unittest.TestCase):
             benchmark=False,
             cve_ids=["CVE-2024-0001", "CVE-2024-0002"],
             max_chat_tokens_per_cve=None,
+            chat_model=None,
             include_cwe=True,
         )
 
